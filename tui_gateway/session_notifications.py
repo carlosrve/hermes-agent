@@ -143,9 +143,12 @@ def _notification_event_dedup_key(evt: dict) -> tuple:
     return (evt.get("session_id", ""), evt_type, *(evt.get(f, 0 if f == "suppressed" else "") for f in extra))
 
 
-# Mirror gateway/kanban_watchers.py TERMINAL_KINDS: claim silent kinds (archived/unblocked) too so the cursor advances
-# past them and they can't wedge a later completed/blocked event behind an unclaimed row.
-_KANBAN_NOTIFY_KINDS = ("completed", "blocked", "gave_up", "crashed", "timed_out", "status", "archived", "unblocked")
+# Mirror gateway/kanban_watchers_notifier.py TERMINAL_KINDS: claim silent kinds (archived/unblocked) too so the cursor
+# advances past them and they can't wedge a later completed/blocked event behind an unclaimed row. Every _WAKE_KINDS
+# entry must be here too: this poller is the only delivery path for ``platform="tui"`` subscriptions, and
+# ``block_loop_detected`` (re-block past the limit -> triage) emits no blocked/status event of its own.
+_KANBAN_NOTIFY_KINDS = ("completed", "blocked", "gave_up", "crashed", "timed_out", "status", "archived", "unblocked",
+                        "block_loop_detected", "review_requested", "changes_requested")
 # kanban, /loop + /heartbeat and the bot mailbox share one idle-poll cadence; probing the lease registry on
 # every 0.5s queue timeout cost ~a core at 11 sessions (#108005).
 _KANBAN_POLL_SECONDS = _LOOP_POLL_SECONDS = 5.0
@@ -447,6 +450,27 @@ def _kb_timed_out(task, payload: dict, title: str) -> str:
     return " timed out (max_runtime=0s); will retry"
 
 
+def _kb_block_loop_detected(task, payload: dict, title: str) -> str:
+    # Same split as gateway diagnostic_event: only a ``needs_input`` block carries a question for the owner.
+    why = "needs a human decision" if payload.get("kind") == "needs_input" else "for orchestration attention"
+    recurrences = f" (blocked {payload['recurrences']}x for the same cause)" if payload.get("recurrences") else ""
+    reason = f": {str(payload['reason'])[:160]}" if payload.get("reason") else ""
+    return f" routed to TRIAGE — {why}{recurrences}{reason}"
+
+
+def _kb_review_requested(task, payload: dict, title: str) -> str:
+    handoff = _kb_first_line(payload["summary"], 200) if payload.get("summary") else ""
+    return f" ready for review — {title}{handoff}"
+
+
+def _kb_changes_requested(task, payload: dict, title: str) -> str:
+    from gateway.kanban_watchers_notifier import _safe_review_reason
+    reason = _safe_review_reason(payload.get("reason")) or "reviewer feedback requires changes"
+    reviewer, implementer = (_safe_review_reason(payload.get(k), 48) for k in ("reviewer", "implementer"))
+    return (f" review requested changes/BLOCK: {reason}" + (f" — reviewer @{reviewer}" if reviewer else "")
+            + (f" → implementer @{implementer}" if implementer else ""))
+
+
 # kind -> (glyph, suffix after "Kanban <id>"); silent kinds (archived/unblocked) are absent → None.
 _KANBAN_EVENT_FORMATTERS = {
     "completed": ("✔", _kb_completed),
@@ -456,6 +480,9 @@ _KANBAN_EVENT_FORMATTERS = {
     "crashed": ("✖", lambda t, p, title: " worker crashed (pid gone); dispatcher will retry"),
     "timed_out": ("⏱", _kb_timed_out),
     "status": ("🔄", lambda t, p, title: f" → {p.get('status') or ''}"),
+    "block_loop_detected": ("🛑", _kb_block_loop_detected),
+    "review_requested": ("👀", _kb_review_requested),
+    "changes_requested": ("🛑", _kb_changes_requested),
 }
 
 
