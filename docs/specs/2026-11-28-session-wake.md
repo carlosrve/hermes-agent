@@ -57,18 +57,23 @@ Hay tres slice roots apilados, cada uno con su propia cadena RED → GREEN → R
   - Kinds: `_KANBAN_NOTIFY_KINDS`. El formato y el texto son los de `_format_kanban_event_text`.
   - Solo atiende subs cuyo `chat_id` existe en el `state.db` de su propio perfil. Las demás las ignora: les toca a otra autoridad.
 - **SW-11 Orden admitir-luego-reclamar.**
-  - Para cada evento no visto: `delivery_id = sha256(board_slug, task_id, platform, chat_id, thread_id, event_id)[:64]`.
+  - Para cada sub con eventos no vistos: `delivery_id = kanban_wake_id(board_slug, task_id, platform, chat_id, thread_id, first_event_id, last_event_id)`, con la serialización canónica de SW-15. Con un solo evento, `first_event_id == last_event_id`. *(Reemplaza la fórmula anterior `sha256(..., event_id)[:64]`; ver D-SW-2.)*
   - Primero `deliver_to_session`; después se avanza el cursor con el reclamo atómico existente.
   - Un crash entre admitir y reclamar re-admite el mismo id, que queda deduplicado por SW-5. Ningún evento se pierde y ningún turno se duplica.
   - Si el poller por sesión y el loop de proceso compiten (por ejemplo, la sesión se abre a mitad del tick), el reclamo atómico más el id determinista garantizan una sola entrega.
-- **SW-12 Coalescencia.** Varios eventos no vistos de la MISMA sesión en un tick van en una sola entrega, con un texto por evento. El `delivery_id` sale del rango `(primer_event_id, último_event_id)`. Esto es compatible con la intención de #156499.
-- **SW-13 Refusals finales** (`not_found`, `profile_mismatch`, `permission_denied`): se avanza el cursor y se elimina la sub (`remove_notify_sub`). El log deja la razón. Las refusals de estado del dueño se reintentan el próximo tick sin avanzar el cursor.
+- **SW-12 Coalescencia.** Varios eventos no vistos de la MISMA sub (mismo `board_slug`, `task_id`, `platform`, `chat_id`, `thread_id`) en un tick van en una sola entrega, con un texto por evento en orden de `event_id`. No se coalescen subs distintas aunque apunten a la misma sesión: cada sub tiene su propia entrega y su propio cursor. El `delivery_id` usa el rango `(first_event_id, last_event_id)` de SW-11. Esto es compatible con la intención de #156499.
+- **SW-13 Refusals finales** (`not_found`, `profile_mismatch`, `permission_denied`): aplican SOLO a subs que el loop ya reconoció como propias en ese tick, es decir, cuyo `chat_id` existía en el `state.db` de su perfil al escanear (SW-10) y cuya entrega devolvió una de esas refusals (por ejemplo, la sesión se borró entre el escaneo y la admisión). En ese caso se avanza el cursor y se elimina la sub (`remove_notify_sub`), y el log deja la razón. Una sub cuyo `chat_id` NO existe en el `state.db` propio al escanear se ignora por SW-10: no se llama a `deliver_to_session`, no se avanza su cursor y no se elimina (puede ser de otra autoridad). La limpieza de subs huérfanas de sesiones ya borradas queda fuera de este PR (D-SW-1). Las refusals de estado del dueño se reintentan el próximo tick sin avanzar el cursor.
+- **SW-15 Serialización canónica de ids.** Todo `delivery_id` de esta serie es `hashlib.sha256(json.dumps(parts, separators=(",", ":"), ensure_ascii=False).encode("utf-8")).hexdigest()` (64 caracteres hex, sin truncar), donde `parts` es una lista JSON cuyo primer elemento es una etiqueta de origen:
+  - kanban (SW-11): `["kanban", board_slug, task_id, platform, chat_id, thread_id, first_event_id, last_event_id]`. `thread_id` ausente o vacío se serializa como `null`; los `event_id` como enteros JSON.
+  - cron (SW-21): `["cron", source_home, job_id, execution_id, session_id]`, con `source_home` como ruta absoluta resuelta.
+  - webhook (SW-31): `["webhook", route_name, delivery_header_id]`.
+  Las pruebas pueden afirmar el valor exacto calculándolo en el test con esta fórmula, además de la identidad en reintentos.
 - **SW-14 Archivo de la tarjeta.** Se mantiene la regla actual: la sub se elimina solo cuando la tarjeta pasa a `archived`.
 
 ## 3. PR2: cron (SW-20…SW-24)
 
 - **SW-20** Agrega el token de entrega `session:<session_id>`: se parsea al lado de `parse_bot_chat_deliver_token`, se valida en `cron/scheduler_preflight.py` y se acepta en `cron/job_args.py`.
-- **SW-21** La entrega usa `deliver_to_session` con `delivery_id = sha256(source_home, job_id, execution_id, session_id)`. Es la misma construcción que `_deliver_to_bot_chat`, con la misma lógica de recibos y la misma ruta de aparcado (`defer`) cuando la autoridad no está lista.
+- **SW-21** La entrega usa `deliver_to_session` con `delivery_id` canónico de SW-15 (origen `cron`). Es la misma construcción que `_deliver_to_bot_chat`, con la misma lógica de recibos y la misma ruta de aparcado (`defer`) cuando la autoridad no está lista.
 - **SW-22** `deliver: origin` en un job creado desde una sesión Desktop o TUI se resuelve a `session:<origin.chat_id>`. Hoy esos jobs quedan con `origin=None` y caen a home o Telegram. El job debe guardar `origin={platform: "tui", chat_id: <session_id>}` al crearse desde esa sesión. Un job existente sin origin no cambia de comportamiento.
 - **SW-23** El job y la sesión destino deben ser del mismo perfil. Si no lo son, preflight lo rechaza al crear el job, y la entrega rechaza con `profile_mismatch` en tiempo de ejecución.
 - **SW-24** El framing es el de `bot_chat_message`, que ya existe, con la categoría `diagnostic` para fallos.
@@ -76,7 +81,7 @@ Hay tres slice roots apilados, cada uno con su propia cadena RED → GREEN → R
 ## 4. PR3: webhook (SW-30…SW-35)
 
 - **SW-30** Agrega `deliver: session` a las rutas, con `deliver_extra: {session_id: <id>}`. Es estático en la config de la ruta. El registro dinámico de watches desde una sesión (#161120 parte 2) queda FUERA de este PR y se menciona en el PR como trabajo siguiente.
-- **SW-31** `delivery_id = sha256(route_name, delivery_header_id)`. El id de entrega sale de `X-GitHub-Delivery`, `X-Gitlab-Event-UUID`, `svix-id` o `webhook-id`. Un webhook reintentado con el mismo id no produce un segundo turno.
+- **SW-31** `delivery_id` canónico de SW-15 (origen `webhook`). El id de entrega sale de `X-GitHub-Delivery`, `X-Gitlab-Event-UUID`, `svix-id` o `webhook-id`. Un webhook reintentado con el mismo id no produce un segundo turno.
 - **SW-32** `deliver: session` exige una ruta autenticada (HMAC o token). `INSECURE_NO_AUTH` no puede usarse con `deliver: session`, y la config inválida falla al cargar. La sesión debe pertenecer al perfil del gateway que sirve la ruta (SW-3).
 - **SW-33** El modo filtro (`--script`) se respeta: si el script no imprime nada, no hay entrega. Si imprime algo, esa salida es el mensaje, enmarcado por SW-8.
 - **SW-34** No duplica #137411. Ese PR sigue cubriendo orígenes de mensajería vía MCP; este, sesiones locales. La descripción del PR explica cómo convergen: ambos terminan en una entrega a una sesión existente.
@@ -87,7 +92,8 @@ Hay tres slice roots apilados, cada uno con su propia cadena RED → GREEN → R
 Hay unitarias por contrato más una de punta a punta por flujo, todas en `scripts/run_tests.sh`:
 
 - **PR1 E2E:** sesión local creada y NO cargada en el proceso → evento kanban `completed` en una sub `tui` → se ejecuta exactamente un turno en esa sesión, con `display_kind=session_wake`. Se repite simulando un crash entre admitir y reclamar: sigue habiendo un solo turno.
-- **PR1:** Bot Chat sin `session_id` queda sin cambios (regresión); `profile_mismatch`; `not_found` elimina la sub; `queue_full` reintenta con el mismo id; el límite SW-6.
+- **PR1:** Bot Chat sin `session_id` queda sin cambios (regresión); `profile_mismatch`; `not_found` por borrado entre escaneo y admisión elimina la sub (SW-13); sub con `chat_id` ajeno se ignora sin tocar cursor ni sub (SW-10); `queue_full` reintenta con el mismo id; el límite SW-6; `delivery_id` exacto según SW-15.
+- **Controles de regresión:** las pruebas que fijan comportamiento existente (la regresión de Bot Chat de SW-1, y cualquier otra que pase en la base a propósito) se reportan aparte como *controles en verde esperados*, no cuentan en el total RED. El criterio "toda prueba nueva en RED" aplica solo a las pruebas de comportamiento nuevo.
 - **PR2 E2E:** job con `deliver: session:<id>` → un turno en la sesión. `origin` desde Desktop → mismo resultado. Perfil cruzado rechazado en preflight.
 - **PR3 E2E:** POST firmado a una ruta `deliver: session` → un turno. El mismo `X-GitHub-Delivery` dos veces → un solo turno. Ruta `INSECURE_NO_AUTH` con `deliver: session` → error de config.
 - Gate final por PR: `scripts/run_tests.sh tests/tui_gateway/ tests/cron/ tests/gateway/ tests/tools/`, sin tests existentes debilitados.
@@ -98,3 +104,9 @@ Hay unitarias por contrato más una de punta a punta por flujo, todas en `script
 - Las descripciones de PR siguen `.github/PULL_REQUEST_TEMPLATE.md`. Cada una enlaza #161120 y explica la relación con #137411, #157028 y #156499.
 - Los borradores van en `/workspace/hermes-repo/docs/upstream/2026-11-28-session-wake-pr{1,2,3}.md`, más un borrador de comentario de diseño para #161120 (`...-issue-comment.md`) que presente la serie.
 - Nada se publica upstream: Mok revisa y publica.
+
+## 7. Aclaraciones posteriores (respuesta al bloqueo del RED `t_25fc0542`)
+
+- **D-SW-1** (SW-10 vs SW-13): la propiedad se decide por existencia del `chat_id` en el `state.db` propio al escanear. Ausente al escanear = ajena, se ignora. `not_found` final solo para el borrado que ocurre después del escaneo. Las subs huérfanas quedan para un PR posterior.
+- **D-SW-2** (SW-11/SW-12): ids canónicos según SW-15. La coalescencia es por sub, no por sesión. Reemplaza la fórmula `sha256(...)[:64]` de la versión `d4ab192`.
+- **D-SW-3** (§5): los controles de regresión se reportan como verdes esperados, separados del total RED.
