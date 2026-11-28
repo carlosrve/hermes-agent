@@ -234,6 +234,38 @@ class TestCollectKanbanNotifications:
         assert rows[0]["chat_id"] == SESSION_KEY
 
 
+    def test_block_loop_to_triage_reaches_the_session(self):
+        """A re-block past BLOCK_RECURRENCE_LIMIT emits only ``block_loop_detected`` (no blocked/status event):
+        the session that owns the card must still hear that it was routed to triage."""
+        tid = _create_subscribed_task()
+        conn = kbc.connect()
+        try:
+            for _ in range(kb.BLOCK_RECURRENCE_LIMIT):
+                assert kb.block_task(conn, tid, reason="frozen test conflicts with spec", kind="capability")
+                if kb.get_task(conn, tid).status == "blocked":
+                    assert kb.unblock_task(conn, tid)
+            assert kb.get_task(conn, tid).status == "triage"
+        finally:
+            conn.close()
+
+        texts = _collect_kanban_notifications(_session())
+
+        assert any("routed to TRIAGE" in t and "frozen test conflicts with spec" in t for t in texts), texts
+        assert _collect_kanban_notifications(_session()) == []
+
+    def test_review_requested_reaches_the_session(self):
+        tid = _create_subscribed_task()
+        conn = kbc.connect()
+        try:
+            assert kb.request_review(conn, tid, summary="green, ready for review", force=True)
+        finally:
+            conn.close()
+
+        texts = _collect_kanban_notifications(_session())
+
+        assert len(texts) == 1 and "ready for review" in texts[0] and "green, ready for review" in texts[0], texts
+
+
 class TestFormatKanbanEventText:
     SUB = {"task_id": "t_abc123"}
     TASK = SimpleNamespace(title="build the thing", assignee="worker", result=None)
@@ -243,6 +275,31 @@ class TestFormatKanbanEventText:
             ev = SimpleNamespace(kind=kind, payload={})
             assert _format_kanban_event_text(self.SUB, self.TASK, ev, "main") is None
 
+
+    def test_block_loop_detected_wording_distinguishes_owner_input(self):
+        ev = SimpleNamespace(kind="block_loop_detected", payload={"kind": "needs_input", "recurrences": 2,
+                                                                  "reason": "which tax rule?"})
+        text = _format_kanban_event_text(self.SUB, self.TASK, ev, "dev")
+        assert text.startswith("🛑 [dev] @worker Kanban t_abc123 routed to TRIAGE — needs a human decision")
+        assert "(blocked 2x for the same cause): which tax rule?" in text
+        ev = SimpleNamespace(kind="block_loop_detected", payload={"kind": "capability"})
+        assert "for orchestration attention" in _format_kanban_event_text(self.SUB, self.TASK, ev, "")
+
+    def test_changes_requested_names_reviewer_and_implementer(self):
+        ev = SimpleNamespace(kind="changes_requested", payload={"reason": "missing RED test", "reviewer": "reviewer",
+                                                                "implementer": "dev"})
+        text = _format_kanban_event_text(self.SUB, self.TASK, ev, "")
+        assert "review requested changes/BLOCK: missing RED test — reviewer @reviewer → implementer @dev" in text
+        ev = SimpleNamespace(kind="changes_requested", payload={})
+        assert "reviewer feedback requires changes" in _format_kanban_event_text(self.SUB, self.TASK, ev, "")
+
+    def test_notify_kinds_cover_every_gateway_wake_kind(self):
+        """The TUI poller is the only delivery path for ``platform="tui"`` subscriptions; any kind the messaging
+        notifier wakes a chat for must also be claimed and formatted here, or Desktop/TUI sessions miss it."""
+        from gateway.kanban_watchers_notifier import _WAKE_KINDS
+        from tui_gateway.session_notifications import _KANBAN_EVENT_FORMATTERS, _KANBAN_NOTIFY_KINDS
+        assert set(_WAKE_KINDS) <= set(_KANBAN_NOTIFY_KINDS)
+        assert set(_WAKE_KINDS) <= set(_KANBAN_EVENT_FORMATTERS)
 
     def test_timed_out_with_bad_payload_does_not_raise(self):
         ev = SimpleNamespace(kind="timed_out", payload={"limit_seconds": "not-a-number"})
