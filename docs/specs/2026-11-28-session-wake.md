@@ -1,0 +1,100 @@
+# Spec: session wake (kanban, cron y webhook despiertan una sesión local existente)
+
+- Spec owner: Mok. Root kanban: `dev:t_52095b8f` (tenant `hermes-session-wake`).
+- Base de código: `upstream/main` `d6ed9a267f` (NousResearch/hermes-agent). Upstream: issue #161120 (nuestro), PR #137411, PR #157028, PR #156499.
+- Idioma: el spec va en español; identificadores, código, commits, docs de usuario y PRs van en inglés.
+- Este archivo vive solo en la rama del fork `spec/session-wake`. Ningún PR upstream lo incluye.
+
+## 0. Hallazgo que fija la arquitectura
+
+No hace falta un poller nuevo que "reanude en frío" desde cero: upstream ya tiene una puerta durable que ejecuta un turno en una sesión local sin que haya un viewer conectado.
+
+- `gateway/session_bot.py` hace el ingreso de Bot Chat al FIFO de la autoridad del perfil ("viewers never own delivery"). Recibos durables viven en `runtime/bot_live_delivery/`, con idempotencia por `delivery_id` (`tools/bot_live_delivery.py`). Se invoca por RPC `bot_relay.deliver` (`tui_gateway/methods_bot_relay.py`) hacia la autoridad descubierta con `discover_gateway_endpoint`.
+- `_target()` resuelve SOLO la sesión con título `Bot Chat`. Después llama a `resolve_local_target(authority, actor, session_id)` y `authority.authorize(actor, ref, 'session:submit')`, que ya son genéricos para cualquier sesión local.
+- Cron ya entrega por esa puerta (`cron/scheduler_delivery.py::_deliver_to_bot_chat`). Si la autoridad no está lista, aparca el payload (`cron.bot_chat_legacy.defer`) y lo admite un tick posterior.
+
+**Decisión SW-D1:** generalizar esa puerta para que apunte a una sesión local concreta por `session_id`. Los tres despertadores (kanban, cron y webhook) entregan por ella. No se crea un segundo camino de ejecución, ni una cola paralela, ni un poller que corra turnos por su cuenta.
+
+## 1. Partición (decisión del Gap 2 del lead): opción (a)
+
+Hay tres slice roots apilados, cada uno con su propia cadena RED → GREEN → REVIEW (cross-vendor) → VERIFY → INTEGRATE, sobre un único worktree `/workspace/hermes-agent/.worktrees/session-wake`.
+
+| PR | Rama | Base | Contenido |
+|---|---|---|---|
+| PR1 | `feat/session-wake-ingress` | `upstream/main` `d6ed9a267f` | Puerta `session_id` (SW-1…SW-9) más el despertador kanban para sesiones no cargadas (SW-10…SW-14) |
+| PR2 | `feat/session-wake-cron` | PR1 | `deliver: session:<id>` y `origin` de Desktop (SW-20…SW-24) |
+| PR3 | `feat/session-wake-webhook` | PR1 | Modo de ruta `deliver: session` (SW-30…SW-35) |
+
+- PR2 y PR3 quedan gated en el INTEGRATE de PR1. Entre sí son independientes, así que pueden correr en paralelo después de PR1.
+- El fix de paridad `fix/tui-kanban-wake-parity` (`85d2e41`) sigue como PR aparte e independiente. PR1 usa `_KANBAN_NOTIFY_KINDS` y `_format_kanban_event_text` tal como estén en su base; si upstream mezcla primero la paridad, PR1 se rebasa sin cambiar los contratos.
+
+## 2. PR1: puerta de ingreso a una sesión (SW-1…SW-9)
+
+- **SW-1 API.** La forma pública en Python es
+  `tools.bot_live_delivery.deliver_to_session(profile_home, session_id, message, *, delivery_id, notification_category="result", source)`.
+  - Se mantiene la semántica de recibos de `deliver_to_live_owner`: `queued | claimed | settled | failed | cancelled | ambiguous`, y `PreDialError` cuando no se admitió nada.
+  - El RPC de la autoridad acepta un `session_id` opcional en `bot_relay.deliver`. Sin `session_id`, el comportamiento actual de Bot Chat queda idéntico (regresión obligatoria).
+- **SW-2 Resolución del destino.** Con `session_id` se resuelve `store.lineage.tip(session_id)` y luego `resolve_local_target`. Se exige que la sesión sea local de ESTE perfil. Si el tip pertenece a un lane de mensajería entregado (`handed_off_ref`), la entrega lo sigue, igual que Bot Chat.
+- **SW-3 Autorización.** Usa el mismo `authority.authorize(actor, ref, 'session:submit')` y el mismo chequeo de perfil de `_home()`. Un actor de otro perfil recibe `profile_mismatch`, que es final para ese `delivery_id`. No existe entrega cross-profile ni cross-home.
+- **SW-4 Estados del destino.**
+  - Sesión inexistente o borrada: `not_found`. Es final y el despertador no la reintenta.
+  - Sesión archivada: se entrega igual (el archivo es soft-hide). No se des-archiva en este PR.
+  - Sesión finalizada o expirada: se entrega reanudando por el camino normal de resume de la autoridad.
+  - Sesión ocupada (`session_busy`) o FIFO lleno (`queue_full`): son refusals de estado del dueño, ya listadas en `_OWNER_STATE_REFUSALS`. El pin se retira y se reintenta con el mismo `delivery_id`.
+- **SW-5 Exactly-once.** El `delivery_id` es determinista por origen (ver SW-11, SW-21, SW-31). Reenviar el mismo id nunca produce un segundo turno: el mailbox lo deduplica y devuelve el recibo existente. Si el mismo id llega con otro payload, se rechaza (`delivery id already belongs to a different payload`, como cron hoy).
+- **SW-6 Límite de concurrencia.** `session_wake.max_concurrent` (default 2) limita cuántos turnos de despertar a sesiones NO cargadas corren a la vez por autoridad. El exceso queda `queued` en el FIFO; nunca se descarta. Una sesión cargada no consume cupo.
+- **SW-7 Forma del turno.**
+  - El texto entra como turno de sistema o notificación, nunca como burbuja de usuario. Se reutiliza el patrón `display_kind` de `tui_gateway/session_notifications.py`, con un `display_kind` nuevo `session_wake` y `display_metadata = {source, origin_id}`.
+  - El turno no se atribuye al humano: se usa un `author` de bot con el mismo mecanismo que `delivery_turn_author`.
+  - `notification_category="diagnostic"` mantiene muda la respuesta, igual que Bot Chat.
+- **SW-8 Payload no confiable.** El contenido se enmarca con la misma idea que `bot_chat_message`: encabezado `[<source> "<name>" — automated event, not the user. Review it and act on anything that needs action.]`. Además pasa por redacción (`_redact_cron_payload` o equivalente) y tiene un tope de tamaño, `_PRODUCER_MAX_CHARS`.
+- **SW-9 Observabilidad.** Cada admisión, refusal o duplicado deja una línea de log con `source`, `session_id`, `delivery_id` y estado. No se loguea el contenido.
+
+### Despertador kanban de sesiones no cargadas (SW-10…SW-14)
+
+- **SW-10 Actor.** Un único loop a nivel de proceso en la autoridad local (`hermes serve`). Recorre `kanban_notify_subs` con `platform="tui"` y cuyo `chat_id` NO es una sesión viva en `_sessions` de ese proceso. Las sesiones vivas siguen con su poller por sesión actual, sin cambios.
+  - Cadencia: `_KANBAN_POLL_SECONDS`.
+  - Kinds: `_KANBAN_NOTIFY_KINDS`. El formato y el texto son los de `_format_kanban_event_text`.
+  - Solo atiende subs cuyo `chat_id` existe en el `state.db` de su propio perfil. Las demás las ignora: les toca a otra autoridad.
+- **SW-11 Orden admitir-luego-reclamar.**
+  - Para cada evento no visto: `delivery_id = sha256(board_slug, task_id, platform, chat_id, thread_id, event_id)[:64]`.
+  - Primero `deliver_to_session`; después se avanza el cursor con el reclamo atómico existente.
+  - Un crash entre admitir y reclamar re-admite el mismo id, que queda deduplicado por SW-5. Ningún evento se pierde y ningún turno se duplica.
+  - Si el poller por sesión y el loop de proceso compiten (por ejemplo, la sesión se abre a mitad del tick), el reclamo atómico más el id determinista garantizan una sola entrega.
+- **SW-12 Coalescencia.** Varios eventos no vistos de la MISMA sesión en un tick van en una sola entrega, con un texto por evento. El `delivery_id` sale del rango `(primer_event_id, último_event_id)`. Esto es compatible con la intención de #156499.
+- **SW-13 Refusals finales** (`not_found`, `profile_mismatch`, `permission_denied`): se avanza el cursor y se elimina la sub (`remove_notify_sub`). El log deja la razón. Las refusals de estado del dueño se reintentan el próximo tick sin avanzar el cursor.
+- **SW-14 Archivo de la tarjeta.** Se mantiene la regla actual: la sub se elimina solo cuando la tarjeta pasa a `archived`.
+
+## 3. PR2: cron (SW-20…SW-24)
+
+- **SW-20** Agrega el token de entrega `session:<session_id>`: se parsea al lado de `parse_bot_chat_deliver_token`, se valida en `cron/scheduler_preflight.py` y se acepta en `cron/job_args.py`.
+- **SW-21** La entrega usa `deliver_to_session` con `delivery_id = sha256(source_home, job_id, execution_id, session_id)`. Es la misma construcción que `_deliver_to_bot_chat`, con la misma lógica de recibos y la misma ruta de aparcado (`defer`) cuando la autoridad no está lista.
+- **SW-22** `deliver: origin` en un job creado desde una sesión Desktop o TUI se resuelve a `session:<origin.chat_id>`. Hoy esos jobs quedan con `origin=None` y caen a home o Telegram. El job debe guardar `origin={platform: "tui", chat_id: <session_id>}` al crearse desde esa sesión. Un job existente sin origin no cambia de comportamiento.
+- **SW-23** El job y la sesión destino deben ser del mismo perfil. Si no lo son, preflight lo rechaza al crear el job, y la entrega rechaza con `profile_mismatch` en tiempo de ejecución.
+- **SW-24** El framing es el de `bot_chat_message`, que ya existe, con la categoría `diagnostic` para fallos.
+
+## 4. PR3: webhook (SW-30…SW-35)
+
+- **SW-30** Agrega `deliver: session` a las rutas, con `deliver_extra: {session_id: <id>}`. Es estático en la config de la ruta. El registro dinámico de watches desde una sesión (#161120 parte 2) queda FUERA de este PR y se menciona en el PR como trabajo siguiente.
+- **SW-31** `delivery_id = sha256(route_name, delivery_header_id)`. El id de entrega sale de `X-GitHub-Delivery`, `X-Gitlab-Event-UUID`, `svix-id` o `webhook-id`. Un webhook reintentado con el mismo id no produce un segundo turno.
+- **SW-32** `deliver: session` exige una ruta autenticada (HMAC o token). `INSECURE_NO_AUTH` no puede usarse con `deliver: session`, y la config inválida falla al cargar. La sesión debe pertenecer al perfil del gateway que sirve la ruta (SW-3).
+- **SW-33** El modo filtro (`--script`) se respeta: si el script no imprime nada, no hay entrega. Si imprime algo, esa salida es el mensaje, enmarcado por SW-8.
+- **SW-34** No duplica #137411. Ese PR sigue cubriendo orígenes de mensajería vía MCP; este, sesiones locales. La descripción del PR explica cómo convergen: ambos terminan en una entrega a una sesión existente.
+- **SW-35** No usa `async_rewake` (#157028): ese PR despierta la sesión que disparó un hook, no una sesión elegida por un evento externo. Si aterriza, se documenta la relación.
+
+## 5. Pruebas obligatorias (para el RED)
+
+Hay unitarias por contrato más una de punta a punta por flujo, todas en `scripts/run_tests.sh`:
+
+- **PR1 E2E:** sesión local creada y NO cargada en el proceso → evento kanban `completed` en una sub `tui` → se ejecuta exactamente un turno en esa sesión, con `display_kind=session_wake`. Se repite simulando un crash entre admitir y reclamar: sigue habiendo un solo turno.
+- **PR1:** Bot Chat sin `session_id` queda sin cambios (regresión); `profile_mismatch`; `not_found` elimina la sub; `queue_full` reintenta con el mismo id; el límite SW-6.
+- **PR2 E2E:** job con `deliver: session:<id>` → un turno en la sesión. `origin` desde Desktop → mismo resultado. Perfil cruzado rechazado en preflight.
+- **PR3 E2E:** POST firmado a una ruta `deliver: session` → un turno. El mismo `X-GitHub-Delivery` dos veces → un solo turno. Ruta `INSECURE_NO_AUTH` con `deliver: session` → error de config.
+- Gate final por PR: `scripts/run_tests.sh tests/tui_gateway/ tests/cron/ tests/gateway/ tests/tools/`, sin tests existentes debilitados.
+
+## 6. Documentación y entrega
+
+- Docs de usuario en inglés en `website/docs` (webhooks, cron y kanban), cada uno en su PR.
+- Las descripciones de PR siguen `.github/PULL_REQUEST_TEMPLATE.md`. Cada una enlaza #161120 y explica la relación con #137411, #157028 y #156499.
+- Los borradores van en `/workspace/hermes-repo/docs/upstream/2026-11-28-session-wake-pr{1,2,3}.md`, más un borrador de comentario de diseño para #161120 (`...-issue-comment.md`) que presente la serie.
+- Nada se publica upstream: Mok revisa y publica.
