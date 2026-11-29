@@ -64,6 +64,27 @@ def literal_json_script(monkeypatch, tmp_path):
     return script, stdout
 
 
+@pytest.mark.parametrize("stdout", ["[1, 2]", "42", '"just a string"'],
+                         ids=["array", "number", "string"])
+def test_sw31_nonobject_json_suppresses_script_output(monkeypatch, tmp_path, stdout):
+    """SW-31: both runner APIs reject valid JSON that is not an object."""
+    monkeypatch.setenv("HERMES_HOME", str(tmp_path))
+    scripts = tmp_path / "scripts"
+    scripts.mkdir()
+    script = scripts / "nonobject.py"
+    script.write_text(f"print({stdout!r})\n", encoding="utf-8")
+    processor = WebhookRouteProcessor()
+    payload = {"original": True}
+
+    result = processor.run_route_script_detailed(str(script), payload)
+
+    assert result.keep is False
+    assert result.payload is None
+    assert result.stdout == ""
+    assert processor.run_route_script(str(script), payload) == (False, None)
+    assert payload == {"original": True}
+
+
 def test_sw33_dsw14_control_legacy_runner_keeps_two_values(literal_json_script):
     script, _ = literal_json_script
     keep, payload = WebhookRouteProcessor().run_route_script(str(script), {"original": True})

@@ -128,32 +128,42 @@ def test_sw32_control_unusable_secret_rejected(secret):
         adapter_for(config)._validate_route("review-é", config)
 
 
+@pytest.mark.parametrize("stdout", ["filtered synthetic event", "\n\n  padded body  \n\n"],
+                         ids=["plain-text", "padded-text"])
 @pytest.mark.asyncio
-async def test_sw33_script_output_is_framed_session_message(ingress, tmp_path):
+async def test_sw33_script_output_is_framed_session_message(ingress, tmp_path, stdout):
     scripts = tmp_path / "scripts"
     scripts.mkdir()
     script = scripts / "filter.py"
-    script.write_text("print('filtered synthetic event')\n")
+    script.write_text(f"print({stdout!r})\n", encoding="utf-8")
     adapter, _ = await post(route(script=str(script)), ingress)
     calls, _, _ = ingress
     assert len(calls) == 1
-    assert "filtered synthetic event" in calls[0][2]
+    assert calls[0][2] == (
+        '[webhook "review-é" — automated event, not the user. '
+        'Review it and act on anything that needs action.]\n\n' + stdout.strip()
+    )
     assert "automated event, not the user" in calls[0][2]
     assert "Review synthetic change" not in calls[0][2]
     adapter._admit_agent_run.assert_not_awaited()
 
 
+@pytest.mark.parametrize("stdout", ["", "[1, 2]", "42", '"just a string"'],
+                         ids=["empty", "array", "number", "string"])
 @pytest.mark.asyncio
-async def test_sw33_control_empty_script_suppresses_delivery(ingress, tmp_path):
+async def test_sw33_control_empty_script_suppresses_delivery(ingress, tmp_path, stdout):
+    """SW-31/33: empty or non-object JSON output must not wake a session."""
     scripts = tmp_path / "scripts"
     scripts.mkdir()
     script = scripts / "filter.py"
-    script.write_text("pass\n")
+    script.write_text(f"print({stdout!r})\n", encoding="utf-8")
     adapter, responses = await post(route(script=str(script)), ingress)
     assert ingress[0] == []
     assert ingress[1] == {}
     adapter._admit_agent_run.assert_not_awaited()
+    assert responses[0][0] == 200
     assert responses[0][1]["status"] == "ignored"
+    assert responses[0][1]["reason"] == "script"
 
 
 @pytest.mark.parametrize("stdout", [
