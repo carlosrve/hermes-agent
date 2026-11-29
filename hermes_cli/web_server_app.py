@@ -81,6 +81,16 @@ async def standalone_lifespan(app: "FastAPI"):
     except Exception:
         logger.warning("TUI message injector did not install", exc_info=True)
 
+    # `hermes serve` hosts the in-process TUI gateway, so its live `_sessions` registry is this
+    # authority's: one process-level watcher serves the kanban subscriptions whose session is not
+    # loaded here (SW-10/SW-16). Live sessions keep their per-session poller.
+    try:
+        from tui_gateway.session_registry import start_process_kanban_wake
+        stop_kanban_wake = start_process_kanban_wake()
+    except Exception:
+        logger.warning("kanban wake watcher did not start", exc_info=True)
+        stop_kanban_wake = None
+
     hosted_room_start_cancel = threading.Event()
 
     def _start_hosted_rooms() -> None:
@@ -164,6 +174,8 @@ async def standalone_lifespan(app: "FastAPI"):
     try:
         yield
     finally:
+        if stop_kanban_wake is not None:
+            stop_kanban_wake()
         try:
             tui_gateway.server.clear_tui_message_injector()
         except Exception:

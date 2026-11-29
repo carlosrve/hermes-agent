@@ -1,0 +1,406 @@
+"""Kanban wake for subscribed sessions this process does not hold loaded (spec SW-10…SW-16).
+
+One process-level loop walks ``kanban_notify_subs`` rows addressed to a local ``tui``
+session that is absent from the authority's live registry, and admits their unseen
+terminal events through the same durable delivery gate the live per-session poller
+uses. The per-session poller keeps owning loaded sessions; this module never replaces
+it and never runs a turn of its own (SW-D1: one gate, no second queue).
+
+Admission happens before the cursor moves: the delivery id is deterministic over the
+whole coalesced event range, ``deliver_to_session`` is called first, and only then is
+``last_event_id`` advanced with the existing compare-and-set claim. A crash in between
+re-admits the same id, which the mailbox deduplicates (SW-5), so no event is lost and
+no turn is duplicated.
+"""
+
+from __future__ import annotations
+
+import contextlib
+import hashlib
+import json
+import logging
+import threading
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Any
+from typing import Callable
+from typing import Collection
+from typing import Iterable
+
+from .session_notifications import _KANBAN_NOTIFY_KINDS, _KANBAN_POLL_SECONDS
+from .session_notifications import _format_kanban_event_text
+
+logger = logging.getLogger(__name__)
+
+# Refusals about the delivery itself (SW-13): the subscription can never be served, so the
+# cursor is advanced past the batch and the row is removed. Owner-state refusals (a busy
+# session, a full FIFO, storage) are retried next tick with the same id and cursor.
+_FINAL_REFUSALS = frozenset({"not_found", "profile_mismatch", "permission_denied"})
+
+
+@dataclass(frozen=True)
+class WakeResult:
+    """One coalesced delivery attempt for one subscription (SW-12, SW-16)."""
+
+    board: str
+    task_id: str
+    platform: str
+    chat_id: str
+    thread_id: str | None
+    first_event_id: int
+    last_event_id: int
+    delivery_id: str
+    # "delivered" | "duplicate" | "ignored_foreign" | "final_removed" | "retry"
+    outcome: str
+    # Receipt/refusal status; "" when the delivery gate was never called.
+    status: str
+
+
+def kanban_wake_id(
+    board_slug: str,
+    task_id: str,
+    platform: str,
+    chat_id: str,
+    thread_id: str | None,
+    first_event_id: int,
+    last_event_id: int,
+) -> str:
+    """Canonical delivery id for a coalesced kanban wake (SW-15)."""
+    parts = [
+        "kanban",
+        board_slug,
+        task_id,
+        platform,
+        chat_id,
+        thread_id or None,
+        int(first_event_id),
+        int(last_event_id),
+    ]
+    return hashlib.sha256(
+        json.dumps(parts, separators=(",", ":"), ensure_ascii=False).encode("utf-8")
+    ).hexdigest()
+
+
+def kanban_wake_tick(
+    *,
+    profile_home: Path,
+    loaded_session_ids: Collection[str] = (),
+    boards: Iterable[str] | None = None,
+    deliver: Callable[..., Any] | None = None,
+) -> list[WakeResult]:
+    """Serve every cold ``tui`` subscription with unseen events, once (SW-16).
+
+    ``loaded_session_ids`` are skipped outright: a live session is the per-session
+    poller's. A subscription whose ``chat_id`` has no row in *this* profile's
+    ``state.db`` belongs to another authority and is reported ``ignored_foreign``
+    without being delivered, advanced or removed (SW-10, D-SW-1).
+    """
+    home = Path(profile_home)
+    loaded = {str(session_id) for session_id in loaded_session_ids if session_id}
+    deliver = deliver or _default_deliver()
+    results: list[WakeResult] = []
+    with _own_store(home) as store:
+        for slug in _boards_to_scan(boards):
+            results.extend(_tick_board(slug, home=home, store=store, loaded=loaded, deliver=deliver))
+    results.sort(key=lambda result: (result.board, result.task_id, result.chat_id))
+    return results
+
+
+def start_kanban_wake_loop(
+    *,
+    profile_home: Path,
+    loaded_session_ids: Callable[[], Collection[str]],
+    interval: float = _KANBAN_POLL_SECONDS,
+) -> Callable[[], None]:
+    """Run :func:`kanban_wake_tick` every ``interval`` seconds; returns an idempotent stop."""
+    stop = threading.Event()
+
+    def _loop() -> None:
+        while not stop.wait(interval):
+            try:
+                kanban_wake_tick(
+                    profile_home=profile_home,
+                    loaded_session_ids=loaded_session_ids(),
+                )
+            except Exception:  # the process-level loop must never die on one bad tick
+                logger.exception("kanban wake tick failed")
+
+    from agent.memory_provider import spawn_context_thread
+
+    # The loop is bound by its ``profile_home`` argument, so the spawner's contextvars are only
+    # carried for consistency with every other off-turn thread (they do not pick the profile).
+    spawn_context_thread(_loop, name="tui-kanban-wake").start()
+    return stop.set
+
+
+def _default_deliver() -> Callable[..., Any]:
+    from tools.bot_live_delivery import deliver_to_session
+
+    return deliver_to_session
+
+
+def _boards_to_scan(boards: Iterable[str] | None) -> list[str]:
+    from hermes_cli import kanban_db
+
+    if boards is None:
+        try:
+            metas = kanban_db.list_boards(include_archived=False)
+        except Exception as exc:
+            logger.warning("kanban wake: listing boards failed: %s", exc, exc_info=True)
+            return []
+    else:
+        metas = [{"slug": str(slug)} for slug in boards]
+    # One slug per resolved database: a pinned HERMES_KANBAN_DB aliases several slugs onto one
+    # board, and scanning it twice would admit the same events under two different ids.
+    unique: dict[str, str] = {}
+    for meta in metas:
+        slug = str((meta or {}).get("slug") or kanban_db.DEFAULT_BOARD)
+        try:
+            db_path = (meta or {}).get("db_path") or kanban_db.kanban_db_path(slug)
+            identity = str(Path(db_path).expanduser().resolve())
+        except (OSError, RuntimeError, ValueError):
+            identity = f"slug:{slug}"
+        unique.setdefault(identity, slug)
+    return list(unique.values())
+
+
+@contextlib.contextmanager
+def _own_store(home: Path):
+    """Read-only handle on this profile's store, or ``None`` when it has none yet."""
+    from persistence_assembly import open_persistence_reader, profile_scope, store_exists
+
+    scope = profile_scope(home=home)
+    try:
+        if not store_exists(scope):
+            yield None
+            return
+        with open_persistence_reader(home) as store:
+            yield store
+    except Exception as exc:
+        logger.warning("kanban wake: profile store unavailable for %s: %s", home, exc, exc_info=True)
+        yield None
+
+
+def _session_exists(store, chat_id: str) -> bool:
+    if store is None or not chat_id:
+        return False
+    try:
+        return store.sessions.get(chat_id) is not None
+    except Exception as exc:
+        logger.warning("kanban wake: state lookup failed for %s: %s", chat_id, exc, exc_info=True)
+        return False
+
+
+def _tick_board(
+    slug: str,
+    *,
+    home: Path,
+    store,
+    loaded: set[str],
+    deliver: Callable[..., Any],
+) -> list[WakeResult]:
+    from hermes_cli import kanban_db_connect as kbc
+    from hermes_cli import kanban_db_notify as notify
+
+    try:
+        if notify.count_notify_subs(board=slug, platform="tui") == 0:
+            return []
+    except Exception as exc:
+        logger.warning("kanban wake: board %s probe failed: %s", slug, exc, exc_info=True)
+        return []
+    try:
+        conn = kbc.connect(board=slug)
+    except Exception as exc:
+        logger.warning("kanban wake: board %s unavailable: %s", slug, exc, exc_info=True)
+        return []
+    results: list[WakeResult] = []
+    with contextlib.closing(conn):
+        try:
+            subs = notify.list_notify_subs(conn)
+        except Exception as exc:
+            logger.warning("kanban wake: board %s subscriptions unreadable: %s", slug, exc, exc_info=True)
+            return []
+        subs = [sub for sub in subs if str(sub.get("platform") or "").lower() == "tui"]
+        subs.sort(
+            key=lambda sub: (
+                str(sub.get("task_id") or ""),
+                str(sub.get("chat_id") or ""),
+                str(sub.get("thread_id") or ""),
+            )
+        )
+        for sub in subs:
+            result = _tick_sub(conn, sub, slug=slug, home=home, store=store, loaded=loaded, deliver=deliver)
+            if result is not None:
+                results.append(result)
+    return results
+
+
+def _tick_sub(
+    conn,
+    sub: dict,
+    *,
+    slug: str,
+    home: Path,
+    store,
+    loaded: set[str],
+    deliver: Callable[..., Any],
+) -> WakeResult | None:
+    from hermes_cli import kanban_db as kb
+    from hermes_cli import kanban_db_notify as notify
+    from persistence.core.errors import AuthorityRefusal
+
+    chat_id = str(sub.get("chat_id") or "")
+    if not chat_id or chat_id in loaded:
+        return None
+    old_cursor, events = _unseen(conn, sub)
+    if not events:
+        return None
+    task_id = str(sub.get("task_id") or "")
+    platform = str(sub.get("platform") or "")
+    thread_id = str(sub.get("thread_id") or "") or None
+    delivery_id = kanban_wake_id(
+        slug, task_id, platform, chat_id, thread_id, events[0].id, events[-1].id
+    )
+
+    def result(outcome: str, status: str) -> WakeResult:
+        return WakeResult(
+            board=slug,
+            task_id=task_id,
+            platform=platform,
+            chat_id=chat_id,
+            thread_id=thread_id,
+            first_event_id=int(events[0].id),
+            last_event_id=int(events[-1].id),
+            delivery_id=delivery_id,
+            outcome=outcome,
+            status=status,
+        )
+
+    if not _session_exists(store, chat_id):
+        # Absent at scan: another authority owns this subscription. Leave the row and its
+        # cursor alone; it is not this loop's event to deliver or to retire (SW-10/D-SW-1).
+        return result("ignored_foreign", "")
+
+    duplicate = _already_admitted(home, delivery_id)
+    task = _get_task(conn, task_id)
+    texts = [
+        text
+        for event in events
+        if (text := _format_kanban_event_text(sub, task, event, slug)) is not None
+    ]
+    status = ""
+    if texts:
+        try:
+            receipt = deliver(
+                home,
+                chat_id,
+                "\n".join(texts),
+                delivery_id=delivery_id,
+                notification_category="diagnostic",
+                source="kanban",
+            )
+        except AuthorityRefusal as exc:
+            reason = str(getattr(exc, "reason", "") or exc)
+            if reason in _FINAL_REFUSALS:
+                _advance_cursor(conn, sub, old_cursor, events[-1].id)
+                _remove_sub(conn, sub)
+                logger.info(
+                    "kanban wake: final refusal %s for board=%s task=%s session=%s delivery=%s",
+                    reason, slug, task_id, chat_id, delivery_id,
+                )
+                return result("final_removed", reason)
+            logger.info(
+                "kanban wake: retrying %s for board=%s task=%s session=%s delivery=%s",
+                reason, slug, task_id, chat_id, delivery_id,
+            )
+            return result("retry", reason)
+        except Exception as exc:  # never acknowledge an admission whose outcome is unknown
+            logger.warning(
+                "kanban wake: delivery %s failed (%s: %s); cursor kept",
+                delivery_id, type(exc).__name__, exc, exc_info=True,
+            )
+            return result("retry", type(exc).__name__)
+        status = str((receipt or {}).get("status") or "")
+
+    _advance_cursor(conn, sub, old_cursor, events[-1].id)
+    if task is not None and getattr(task, "status", "") == "archived":
+        _remove_sub(conn, sub)
+        return result("final_removed", "archived")
+    logger.info(
+        "kanban wake: %s board=%s task=%s session=%s delivery=%s status=%s",
+        "duplicate" if duplicate else "admitted", slug, task_id, chat_id, delivery_id, status or "-",
+    )
+    return result("duplicate" if duplicate else "delivered", status)
+
+
+def _unseen(conn, sub: dict):
+    """``(cursor_before, events)`` for one subscription; the cursor is not advanced here."""
+    from hermes_cli import kanban_db_notify as notify
+
+    task_id = str(sub.get("task_id") or "")
+    platform = str(sub.get("platform") or "")
+    chat_id = str(sub.get("chat_id") or "")
+    thread_id = str(sub.get("thread_id") or "") or None
+    cursor = notify._notify_cursor(conn, task_id, platform, chat_id, thread_id)
+    if cursor is None:
+        return 0, []
+    _claimed, events = notify.unseen_events_for_sub(
+        conn,
+        task_id=task_id,
+        platform=platform,
+        chat_id=chat_id,
+        thread_id=thread_id,
+        kinds=_KANBAN_NOTIFY_KINDS,
+    )
+    return cursor, events
+
+
+def _get_task(conn, task_id: str):
+    from hermes_cli import kanban_db as kb
+
+    try:
+        return kb.get_task(conn, task_id)
+    except Exception as exc:
+        logger.warning("kanban wake: task %s unreadable: %s", task_id, exc, exc_info=True)
+        return None
+
+
+def _already_admitted(home: Path, delivery_id: str) -> bool:
+    """Whether this id already holds an admission receipt (a replayed crash, SW-11)."""
+    from tools import bot_live_delivery
+
+    try:
+        record = bot_live_delivery.read_delivery_result(home, delivery_id)
+    except Exception as exc:
+        logger.debug("kanban wake: receipt probe %s failed: %s", delivery_id, exc, exc_info=True)
+        return False
+    return bool(record and record.get("admission_id"))
+
+
+def _advance_cursor(conn, sub: dict, expected: int, new_cursor: int) -> bool:
+    """Move the cursor after admission, only if no other poller claimed the range meanwhile."""
+    from hermes_cli import kanban_db as kb
+    from hermes_cli import kanban_db_notify as notify
+
+    key = (
+        str(sub.get("task_id") or ""),
+        str(sub.get("platform") or ""),
+        str(sub.get("chat_id") or ""),
+        str(sub.get("thread_id") or ""),
+    )
+    with kb.write_txn(conn):
+        moved = notify._cas_cursor(conn, key, int(new_cursor), int(expected)).rowcount > 0
+    return moved
+
+
+def _remove_sub(conn, sub: dict) -> None:
+    from hermes_cli import kanban_db_notify as notify
+
+    with contextlib.suppress(Exception):
+        notify.remove_notify_sub(
+            conn,
+            task_id=str(sub.get("task_id") or ""),
+            platform=str(sub.get("platform") or ""),
+            chat_id=str(sub.get("chat_id") or ""),
+            thread_id=str(sub.get("thread_id") or "") or None,
+        )
