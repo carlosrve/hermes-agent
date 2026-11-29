@@ -36,10 +36,33 @@ logger = logging.getLogger(__name__)
 
 # Refusals about the delivery itself (SW-13): the subscription can never be served, so the
 # cursor is advanced past the batch and the row is removed. Owner-state refusals (a busy
-# session, a full FIFO, storage) are retried next tick with the same id and cursor. Any other
-# refusal is final for this batch only: the cursor advances past it and the subscription stays,
-# because a later event on the same card may still be served.
+# session, a full FIFO, storage) are retried next tick with the same id and cursor. Admission
+# refusals (D-SW-9.3) are final for this batch only: the cursor advances past them and the
+# subscription stays, because a later event on the same card may still be served. On the wire only
+# those known reasons are refusals at all (D-SW-12.1); anything else is an unknown outcome that is
+# retried with the same id, never acknowledged.
 _FINAL_REFUSALS = frozenset({"not_found", "profile_mismatch", "permission_denied"})
+
+# D-SW-9.3: the authority's refusals of the admission itself (a malformed or conflicting request
+# naming an execution the owner does not have). Known refusals, final for the batch only.
+_ADMISSION_REFUSALS = frozenset({"invalid_params", "admission_conflict", "unknown_execution"})
+
+
+def _known_wire_refusal(reason: str) -> bool:
+    """Whether a wire reason names a refusal the authority actually made (D-SW-12.1).
+
+    A ``GatewayRPCError`` proves nothing about admission on its own: the socket may have died
+    before or after the authority committed, and ``-32603``/``unknown_method``/a bare frame are
+    mapped to generic codes. Only ``_FINAL_REFUSALS``, the owner-state refusals and the D-SW-9.3
+    trio are refusals; every other reason is an unknown outcome.
+    """
+    from gateway.session_bot import _OWNER_STATE_REFUSALS
+
+    return (
+        reason in _FINAL_REFUSALS
+        or reason in _OWNER_STATE_REFUSALS
+        or reason in _ADMISSION_REFUSALS
+    )
 
 
 def _refusal_reason(exc: BaseException) -> str:
@@ -467,6 +490,17 @@ def _tick_sub(
             # The real producer goes through ``_authority_rpc``, so a refusal arrives as a
             # GatewayRPCError carrying the same reason code as ``data.reason`` (D-SW-11.2).
             reason = _refusal_reason(exc)
+            if isinstance(exc, GatewayRPCError) and not _known_wire_refusal(reason):
+                # D-SW-12.1: an internal error, an unknown method, a bare error frame or any other
+                # unmapped reason proves nothing about admission. Never acknowledge it: keep the
+                # cursor and the subscription, and let the next tick resend the same id (the
+                # mailbox answers ``duplicate`` if the authority did commit).
+                logger.warning(
+                    "kanban wake: unknown wire outcome %s for board=%s task=%s session=%s "
+                    "delivery=%s; cursor kept",
+                    reason, slug, task_id, chat_id, delivery_id,
+                )
+                return result("retry", reason)
             if reason in _FINAL_REFUSALS:
                 _advance_cursor(conn, sub, old_cursor, events[-1].id)
                 _remove_sub(conn, sub)
