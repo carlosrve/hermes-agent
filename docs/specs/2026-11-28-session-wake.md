@@ -68,6 +68,30 @@ Hay tres slice roots apilados, cada uno con su propia cadena RED → GREEN → R
   - cron (SW-21): `["cron", source_home, job_id, execution_id, session_id]`, con `source_home` como ruta absoluta resuelta.
   - webhook (SW-31): `["webhook", route_name, delivery_header_id]`.
   Las pruebas pueden afirmar el valor exacto calculándolo en el test con esta fórmula, además de la identidad en reintentos.
+- **SW-16 Punto de entrada probable (un tick).** El loop de SW-10 es una envoltura delgada sobre una función pública y síncrona, que las pruebas llaman directamente sin servidor, hilos ni `sleep`:
+  ```python
+  # tui_gateway/session_wake.py (módulo nuevo)
+  @dataclass(frozen=True)
+  class WakeResult:
+      board: str; task_id: str; platform: str; chat_id: str; thread_id: str | None
+      first_event_id: int; last_event_id: int; delivery_id: str
+      outcome: str   # "delivered" | "duplicate" | "ignored_foreign" | "final_removed" | "retry"
+      status: str    # recibo/refusal de deliver_to_session ("" si no se llamó)
+
+  def kanban_wake_tick(*, profile_home: Path, loaded_session_ids: Collection[str] = (),
+                       boards: Iterable[str] | None = None,
+                       deliver: Callable[..., Any] | None = None) -> list[WakeResult]: ...
+
+  def start_kanban_wake_loop(*, profile_home: Path, loaded_session_ids: Callable[[], Collection[str]],
+                             interval: float = _KANBAN_POLL_SECONDS) -> Callable[[], None]: ...  # devuelve stop()
+  ```
+  - `boards=None` recorre `list_boards(include_archived=False)`; si no, solo esos slugs. Usa `list_notify_subs` y `unseen_events_for_sub` de `hermes_cli/kanban_db_notify.py` y el reclamo atómico existente.
+  - `loaded_session_ids`: subs cuyo `chat_id` está ahí se saltan sin `WakeResult` (las atiende el poller por sesión).
+  - `deliver=None` usa `tools.bot_live_delivery.deliver_to_session`; las pruebas inyectan un fake con la misma firma (`profile_home, session_id, message, *, delivery_id, notification_category, source`) que devuelve un recibo o lanza la refusal correspondiente.
+  - La propiedad (SW-10/D-SW-1) se decide leyendo `profile_home/state.db`.
+  - Un `WakeResult` por sub procesada (coalescida, SW-12), en orden `(board, task_id, chat_id)`.
+  - `start_kanban_wake_loop` lo cablea `hermes serve`; RED NO lo prueba salvo que exista y devuelva un `stop` invocable sin bloquear. El E2E de §5 puede usar `kanban_wake_tick` con el `deliver` real contra una autoridad de prueba ya existente en los fixtures de `tests/tui_gateway/test_bot_relay_methods.py`.
+  - Estos nombres son contrato público para RED; el resto de la estructura interna es libre para GREEN.
 - **SW-14 Archivo de la tarjeta.** Se mantiene la regla actual: la sub se elimina solo cuando la tarjeta pasa a `archived`.
 
 ## 3. PR2: cron (SW-20…SW-24)
@@ -91,6 +115,9 @@ Hay tres slice roots apilados, cada uno con su propia cadena RED → GREEN → R
 
 Hay unitarias por contrato más una de punta a punta por flujo, todas en `scripts/run_tests.sh`:
 
+**Entorno fijo** (no regenera nada; verificado con el perfil tester, 28 passed en `tests/tui_gateway/test_bot_relay_methods.py`):
+`env -u __HERMES_ACTIVATED HERMES_PYTHON=/var/hermes/installs/c957706a0562ba2b/test-environment/gen-57b4dd35ee8b4eb2a6259772b1b975e8/venv/bin/python scripts/run_tests.sh <paths>`. La salida debe mostrar `▶ not activated — using HERMES_PYTHON`. Si ese intérprete deja de existir, bloquear (no regenerar).
+
 - **PR1 E2E:** sesión local creada y NO cargada en el proceso → evento kanban `completed` en una sub `tui` → se ejecuta exactamente un turno en esa sesión, con `display_kind=session_wake`. Se repite simulando un crash entre admitir y reclamar: sigue habiendo un solo turno.
 - **PR1:** Bot Chat sin `session_id` queda sin cambios (regresión); `profile_mismatch`; `not_found` por borrado entre escaneo y admisión elimina la sub (SW-13); sub con `chat_id` ajeno se ignora sin tocar cursor ni sub (SW-10); `queue_full` reintenta con el mismo id; el límite SW-6; `delivery_id` exacto según SW-15.
 - **Controles de regresión:** las pruebas que fijan comportamiento existente (la regresión de Bot Chat de SW-1, y cualquier otra que pase en la base a propósito) se reportan aparte como *controles en verde esperados*, no cuentan en el total RED. El criterio "toda prueba nueva en RED" aplica solo a las pruebas de comportamiento nuevo.
@@ -110,3 +137,4 @@ Hay unitarias por contrato más una de punta a punta por flujo, todas en `script
 - **D-SW-1** (SW-10 vs SW-13): la propiedad se decide por existencia del `chat_id` en el `state.db` propio al escanear. Ausente al escanear = ajena, se ignora. `not_found` final solo para el borrado que ocurre después del escaneo. Las subs huérfanas quedan para un PR posterior.
 - **D-SW-2** (SW-11/SW-12): ids canónicos según SW-15. La coalescencia es por sub, no por sesión. Reemplaza la fórmula `sha256(...)[:64]` de la versión `d4ab192`.
 - **D-SW-3** (§5): los controles de regresión se reportan como verdes esperados, separados del total RED.
+- **D-SW-4** (RED segundo bloqueo): SW-16 fija el punto de entrada `kanban_wake_tick` y su resultado `WakeResult`. Entorno: las tarjetas corren `scripts/run_tests.sh` con `HERMES_PYTHON` fijo (ver §5) para no regenerar el entorno.
