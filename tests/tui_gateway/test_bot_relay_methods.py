@@ -376,3 +376,22 @@ def test_deliver_dispatch_rejects_invalid_requests_before_authority(home, monkey
     assert (error.get("data") or {}).get("reason") == reason
     if code == 4000:
         assert "unexpected" in error["message"]
+
+
+def test_sw1_s3_deliver_without_session_id_preserves_payload_and_receipt_bytes(home, monkeypatch):
+    """SW-1 regression: absent session_id leaves Bot Chat forwarding and receipt bytes unchanged."""
+    from tools import bot_live_delivery as live
+
+    request = {"id": "f" * 32, "profile": "ops", "message": "  legacy ping\nwith café  "}
+    receipt = {"status": "queued", "delivery_id": request["id"], "reply": ""}
+    calls = []
+
+    def authority(target_home, payload):
+        calls.append((target_home, json.dumps(payload, ensure_ascii=False)))
+        return dict(receipt)
+
+    monkeypatch.setattr(live, "authority_delivery", authority)
+    result = _result(srv._methods["bot_relay.deliver"](7, dict(request)))
+    assert calls == [(home / "profiles" / "ops", json.dumps(request, ensure_ascii=False))]
+    assert json.dumps(result, ensure_ascii=False) == json.dumps(receipt, ensure_ascii=False)
+    assert "session_id" not in request
