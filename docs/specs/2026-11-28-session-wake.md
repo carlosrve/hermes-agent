@@ -102,6 +102,12 @@ Hay tres slice roots apilados, cada uno con su propia cadena RED → GREEN → R
 - **SW-23** El job y la sesión destino deben ser del mismo perfil. Si no lo son, preflight lo rechaza al crear el job, y la entrega rechaza con `profile_mismatch` en tiempo de ejecución.
 - **SW-24** El framing es el de `bot_chat_message`, que ya existe, con la categoría `diagnostic` para fallos.
 
+- **SW-25 Contrato probable de PR2** (nombres públicos para RED; lo demás es libre):
+  - `cron.scheduler_delivery.parse_session_deliver_token(part: str) -> Optional[str]`: devuelve el `session_id` de `"session:<id>"`; `None` para cualquier otro token, incluido `"session:"` vacío.
+  - `cron.scheduler_delivery.deliver_to_session_target(job: dict, content: str, session_id: str, *, deliver: Callable | None = None) -> dict`: entrega con `delivery_id` SW-15 (origen `cron`, `execution_id = job["_bot_chat_run_id"]`, la misma clave de ejecución que ya usa `_deliver_to_bot_chat`). Guarda el recibo en `job["_session_delivery_receipts"][session_id]` y devuelve ese recibo. `deliver=None` usa `tools.bot_live_delivery.deliver_to_session`; las pruebas inyectan un fake con la firma de SW-1. Si la autoridad no está lista, aparca con el mismo `cron.bot_chat_legacy.defer` (recibo `queued`).
+  - `origin` desde una sesión local: `_creator_target()` (`cron/job_args.py`) devuelve `session:<id>` cuando `HERMES_CRON_AUTO_DELIVER_PLATFORM` es `tui` o `desktop`, con `HERMES_CRON_AUTO_DELIVER_CHAT_ID=<session_id>`. Las demás plataformas no cambian.
+  - Preflight (`cron/scheduler_preflight.py`) rechaza `session:<id>` cuando la sesión no existe en el `state.db` del perfil del job, con un error que nombra el token.
+
 ## 4. PR3: webhook (SW-30…SW-35)
 
 - **SW-30** Agrega `deliver: session` a las rutas, con `deliver_extra: {session_id: <id>}`. Es estático en la config de la ruta. El registro dinámico de watches desde una sesión (#161120 parte 2) queda FUERA de este PR y se menciona en el PR como trabajo siguiente.
@@ -110,6 +116,13 @@ Hay tres slice roots apilados, cada uno con su propia cadena RED → GREEN → R
 - **SW-33** El modo filtro (`--script`) se respeta: si el script no imprime nada, no hay entrega. Si imprime algo, esa salida es el mensaje, enmarcado por SW-8.
 - **SW-34** No duplica #137411. Ese PR sigue cubriendo orígenes de mensajería vía MCP; este, sesiones locales. La descripción del PR explica cómo convergen: ambos terminan en una entrega a una sesión existente.
 - **SW-35** No usa `async_rewake` (#157028): ese PR despierta la sesión que disparó un hook, no una sesión elegida por un evento externo. Si aterriza, se documenta la relación.
+
+- **SW-36 Contrato probable de PR3:**
+  - Ruta: `deliver: "session"` con `deliver_extra: {"session_id": "<id>"}`. `deliver: session` siempre entrega directo, como `deliver_only`: el prompt renderizado, o la salida del `--script`, ES el mensaje que entra en la sesión. No se crea una corrida de agente ni una sesión nueva.
+  - `_validate_route` (`gateway/platforms/webhook.py`) lanza `ValueError` al cargar si: falta `session_id`; el secret es `INSECURE_NO_AUTH` o no es usable; o la ruta combina `cron_job` con `deliver: session`.
+  - `_header_delivery_id` también acepta `X-Gitlab-Event-UUID`, con prioridad después de `X-GitHub-Delivery`.
+  - La entrega pasa por una rama `session` de `_direct_deliver` que llama a `deliver_to_session(profile_home, session_id, message, delivery_id=<SW-15 origen webhook>, notification_category="result", source="webhook")`. Las pruebas la parchean en `tools.bot_live_delivery`.
+  - Las pruebas usan el cliente aiohttp que ya usan los tests de `tests/gateway/` para webhooks.
 
 ## 5. Pruebas obligatorias (para el RED)
 
@@ -138,3 +151,4 @@ Hay unitarias por contrato más una de punta a punta por flujo, todas en `script
 - **D-SW-2** (SW-11/SW-12): ids canónicos según SW-15. La coalescencia es por sub, no por sesión. Reemplaza la fórmula `sha256(...)[:64]` de la versión `d4ab192`.
 - **D-SW-3** (§5): los controles de regresión se reportan como verdes esperados, separados del total RED.
 - **D-SW-4** (RED segundo bloqueo): SW-16 fija el punto de entrada `kanban_wake_tick` y su resultado `WakeResult`. Entorno: las tarjetas corren `scripts/run_tests.sh` con `HERMES_PYTHON` fijo (ver §5) para no regenerar el entorno.
+- **D-SW-5** (paralelismo): RED de PR2 y RED de PR3 se congelan ya, contra SW-25 y SW-36, en sus propios worktrees desde la base `d6ed9a267f` (fakean `deliver_to_session`). Sus GREEN esperan al INTEGRATE de PR1 y rebasan la rama RED sobre `feat/session-wake-ingress`.
