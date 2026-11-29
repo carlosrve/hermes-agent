@@ -143,6 +143,29 @@ class TestRunnerSummaryWiring:
     """The completion event the calling agent actually sees must follow the
     refreshed job record — both directions of issue #83993."""
 
+    def test_d_sw16_sc_n3_session_queue_summary_is_not_bot_chat(self):
+        """D-SW-16 N3: a session-target completion must name no Bot Chat."""
+        from tools.cronjob_tools import _try_dispatch_background_run
+
+        job = _job("job-session-notice", "session:local-target")
+        with _bound_session_key("agent:main:local:session-notice"):
+            with (
+                patch("tools.cronjob_tools.claim_job_for_fire", return_value=job),
+                patch("cron.scheduler.run_one_job", return_value=True),
+                patch("tools.cronjob_tools.get_job", return_value={
+                    "last_status": "ok", "last_error": None,
+                    "last_delivery_queued": {"session:local-target": {
+                        "status": "queued", "delivery_id": "receipt-1"}},
+                }),
+            ):
+                res = _try_dispatch_background_run(job)
+                assert res.get("dispatched") is True, _dispatch_diag(res)
+                evt = _drain_completion_event(res["delegation_id"])
+        assert evt is not None
+        summary = evt.get("summary") or ""
+        assert "session:local-target" in summary
+        assert "Bot Chat" not in summary
+
     def test_delivery_failure_surfaces_in_completion_summary(self):
         from tools.cronjob_tools import _try_dispatch_background_run
 
