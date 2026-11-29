@@ -79,9 +79,9 @@ _GH_TOKEN_VARS = ("GH_TOKEN", "GITHUB_TOKEN")
 
 
 def _header_delivery_id(headers) -> str:
-    """The provider's delivery id (GitHub, Svix, Standard Webhooks, generic), else a fresh one."""
-    return headers.get("X-GitHub-Delivery", headers.get("svix-id", headers.get(
-        "webhook-id", headers.get("X-Request-ID", uuid.uuid4().hex))))
+    """The provider's delivery id (GitHub, GitLab, Svix, Standard Webhooks), else a fresh one."""
+    return headers.get("X-GitHub-Delivery", headers.get("X-Gitlab-Event-UUID", headers.get("svix-id", headers.get(
+        "webhook-id", headers.get("X-Request-ID", uuid.uuid4().hex)))))
 
 
 @dataclass(frozen=True)
@@ -263,6 +263,15 @@ class WebhookAdapter(BasePlatformAdapter):
                              f"Refusing to start to prevent accidental exposure.")
         if pin_error := _signature_pin_error(name, route):
             raise ValueError(pin_error)
+        if route.get("deliver") == "session":
+            extra = route.get("deliver_extra")
+            session_id = extra.get("session_id") if isinstance(extra, dict) else None
+            if not isinstance(session_id, str) or not session_id.strip():
+                raise ValueError(f"[webhook] Route '{name}' requires deliver_extra.session_id for session delivery.")
+            if secret == _INSECURE_NO_AUTH:
+                raise ValueError(f"[webhook] Route '{name}' session delivery requires authentication.")
+            if route.get("cron_job"):
+                raise ValueError(f"[webhook] Route '{name}' cannot combine cron_job with session delivery.")
         if route.get("deliver_only"):
             deliver = route.get("deliver", "log")
             if not deliver or deliver == "log":
@@ -555,7 +564,7 @@ class WebhookAdapter(BasePlatformAdapter):
         # Missing, blank, or non-string secrets fail closed here too (not only in connect()), so direct
         # handler reuse cannot become an unauthenticated dispatch surface.
         secret = route_config.get("secret", self._global_secret)
-        if not _is_usable_secret(secret):
+        if not _is_usable_secret(secret) or (route_config.get("deliver") == "session" and secret == _INSECURE_NO_AUTH):
             logger.error("[webhook] Route %s HMAC secret is missing, blank, or not a string; refusing request",
                          route_name)
             return None, _json_error("Webhook route is missing an HMAC secret", 403)
@@ -585,8 +594,10 @@ class WebhookAdapter(BasePlatformAdapter):
                                    event_type: str, delivery_id: str, profile: Optional[str] = None) -> web.Response:
         """deliver_only: the rendered prompt IS the message — skip the agent, reuse the same
         auth/rate-limit/idempotency/template pipeline."""
+        extra = route_config.get("deliver_extra", {})
         delivery = {"deliver": route_config.get("deliver", "log"), "payload": payload, "profile": profile,
-                    "deliver_extra": self._render_delivery_extra(route_config.get("deliver_extra", {}), payload),
+                    "deliver_extra": extra if route_config.get("deliver") == "session" else self._render_delivery_extra(extra, payload),
+                    "delivery_id": delivery_id,
                     "route": route_name,
                     "mirror": route_config.get("mirror_to_session") is True}
         logger.info("[webhook] direct-deliver event=%s route=%s target=%s msg_len=%d delivery=%s", event_type,
@@ -702,7 +713,8 @@ class WebhookAdapter(BasePlatformAdapter):
         mcp_control = await handle_mcp_event_control(self, route_name, route_config, payload, profile)
         if mcp_control is not None:
             return mcp_control
-        delivery_id = mcp_event_delivery_id(route_config, payload) or delivery_id
+        if route_config.get("deliver") != "session":
+            delivery_id = mcp_event_delivery_id(route_config, payload) or delivery_id
         event_type = (headers.get("X-GitHub-Event", "") or headers.get("X-GitLab-Event", "")
                       or payload.get("event_type", "") or payload.get("type", "") or "unknown")
         allowed_events = route_config.get("events", [])
@@ -717,21 +729,14 @@ class WebhookAdapter(BasePlatformAdapter):
         # only enters the routed profile's scope later around handle_message, so enter it here.
         # See #67277.
         with self._profile_scope(profile):
-            script = route_config.get("script")
-            if script:
-                # Shells out (up to its timeout) — worker thread so the loop isn't blocked; to_thread
-                # copies contextvars so the profile scope follows.
-                keep, transformed_payload = await asyncio.to_thread(
-                    self._route_processor.run_route_script, script, payload)
-                if not keep:
-                    logger.info("[webhook] script ignored event=%s route=%s", event_type, route_name)
-                    return web.json_response({"status": "ignored", "reason": "script", "route": route_name})
-                payload = transformed_payload or payload
-            prompt = (render_mcp_event_prompt(self, route_config, payload, event_type, route_name)
-                      or self._render_prompt(route_config.get("prompt", ""), payload, event_type, route_name))
-            # cron_job routes: the job's own skills apply; the rendered prompt is only per-run context.
-            if (skills := route_config.get("skills", [])) and not route_config.get("cron_job"):
-                prompt = self._apply_skills(prompt, skills)
+            prompt, payload = await self._prepare_route_message(route_config, payload, event_type, route_name)
+        if prompt is None:
+            return web.json_response({"status": "ignored", "reason": "script", "route": route_name})
+        # Session delivery has a durable mailbox: always retry with the same canonical id, never
+        # consume the in-memory non-durable guard before the authority acknowledges admission.
+        if route_config.get("deliver") == "session":
+            return await self._handle_deliver_only(prompt, payload, route_config, route_name, event_type,
+                                                   delivery_id, profile)
         now = time.time()  # idempotency: skip duplicate deliveries (webhook retries)
         delivery_identity = _WebhookDeliveryIdentity.from_parts(profile, route_name, delivery_id)
         coalesce = route_config.get("coalesce")
@@ -755,6 +760,26 @@ class WebhookAdapter(BasePlatformAdapter):
                                       "delivery_id": delivery_id}, status=202)
         return await self._dispatch_agent_run(request, route_config, route_name, profile, payload, prompt, event_type,
                                         delivery_id, now)
+
+    async def _prepare_route_message(self, route_config: dict, payload: dict, event_type: str,
+                                     route_name: str) -> tuple[Optional[str], dict]:
+        """Apply the native script once; only session delivery consumes its literal stdout."""
+        session = route_config.get("deliver") == "session"
+        if script := route_config.get("script"):
+            if session:
+                result = await asyncio.to_thread(self._route_processor.run_route_script_detailed, script, payload)
+                return (result.stdout if result.keep else None), (result.payload or payload)
+            keep, transformed = await asyncio.to_thread(self._route_processor.run_route_script, script, payload)
+            if not keep:
+                logger.info("[webhook] script ignored event=%s route=%s", event_type, route_name)
+                return None, payload
+            payload = transformed or payload
+        prompt = (render_mcp_event_prompt(self, route_config, payload, event_type, route_name)
+                  or self._render_prompt(route_config.get("prompt", ""), payload, event_type, route_name))
+        # Session messages and cron context are not new webhook agent runs.
+        if (skills := route_config.get("skills", [])) and not (session or route_config.get("cron_job")):
+            prompt = self._apply_skills(prompt, skills)
+        return prompt, payload
 
     async def _dispatch_agent_run(self, request, route_config: dict, route_name: str, profile, payload: Any, prompt: str,
                             event_type: str, delivery_id: str, now: float) -> web.Response:
@@ -971,6 +996,8 @@ class WebhookAdapter(BasePlatformAdapter):
     async def _direct_deliver(self, content: str, delivery: dict) -> SendResult:
         """deliver_only: dispatch *content* to the same delivery helpers agent-mode ``send()`` uses."""
         deliver_type = delivery.get("deliver", "log")
+        if deliver_type == "session":
+            return await self._deliver_session(content, delivery)
         if deliver_type == "log":  # startup validation rejects deliver_only + log; guard defensively
             logger.info("[webhook] direct-deliver log-only (%d chars)", len(content))
             logger.debug("[webhook] direct-deliver log-only text: %s", content)
@@ -978,6 +1005,31 @@ class WebhookAdapter(BasePlatformAdapter):
         if deliver_type == "github_comment":
             return await self._deliver_github_comment(content, delivery)
         return await self._deliver_cross_platform(deliver_type, content, delivery)
+
+    async def _deliver_session(self, content: str, delivery: dict) -> SendResult:
+        """Frame an untrusted event and use the existing profile-owned session ingress."""
+        from agent.redact import redact_sensitive_text
+        from gateway.session_bot import _PRODUCER_MAX_CHARS
+        from hermes_constants import get_hermes_home
+        from tools import bot_live_delivery
+
+        route = delivery["route"]
+        delivery_id = hashlib.sha256(json.dumps(
+            ["webhook", route, delivery["delivery_id"]], separators=(",", ":"),
+            ensure_ascii=False).encode("utf-8")).hexdigest()
+        message = redact_sensitive_text(
+            f'[webhook "{route}" — automated event, not the user. '
+            f'Review it and act on anything that needs action.]\n\n{content}')
+        if len(message) > _PRODUCER_MAX_CHARS:
+            return SendResult(success=False, error="Session event exceeds producer size limit")
+        with self._profile_scope(delivery.get("profile")):
+            receipt = await asyncio.to_thread(
+                bot_live_delivery.deliver_to_session, get_hermes_home().resolve(),
+                delivery["deliver_extra"]["session_id"], message, delivery_id=delivery_id,
+                notification_category="result", source="webhook")
+        logger.info("[webhook] session delivery route=%s session_id=%s delivery_id=%s status=%s",
+                    route, delivery["deliver_extra"]["session_id"], delivery_id, receipt.get("status"))
+        return SendResult(success=receipt.get("status") in {"queued", "claimed", "settled"})
 
     async def _deliver_github_comment(self, content: str, delivery: dict) -> SendResult:
         """Post agent response as a GitHub PR/issue comment via ``gh`` CLI."""

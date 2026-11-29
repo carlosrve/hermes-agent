@@ -10,7 +10,7 @@ import shutil
 import subprocess
 import sys
 from pathlib import Path
-from typing import Any, Callable, Optional
+from typing import Any, Callable, NamedTuple, Optional
 
 logger = logging.getLogger(__name__)
 
@@ -104,6 +104,14 @@ _FIELD_OPERATORS: tuple[tuple[str, Callable[[Any, Any], bool]], ...] = (
 )
 
 
+class RouteScriptResult(NamedTuple):
+    """A script's legacy transform plus its redacted, stripped literal stdout."""
+
+    keep: bool
+    payload: Optional[dict]
+    stdout: str
+
+
 class WebhookRouteProcessor:
     """Evaluate declarative filters and optional script transforms."""
 
@@ -172,10 +180,15 @@ class WebhookRouteProcessor:
         Non-zero exit, empty/``[SILENT]`` stdout, or a ``[SILENT]``/``__hermes_ignore__`` flag drops the
         webhook; JSON-object stdout replaces the payload, other text is attached as ``script_output``.
         """
+        result = self.run_route_script_detailed(script_value, payload)
+        return result.keep, result.payload
+
+    def run_route_script_detailed(self, script_value: Any, payload: dict) -> RouteScriptResult:
+        """Execute once, preserving literal stdout alongside the existing payload transform."""
         path, error = _resolve_script_path(script_value)
         if error or path is None:
             logger.warning("[webhook] script ignored webhook: %s", error)
-            return False, None
+            return RouteScriptResult(False, None, "")
         is_shell = path.suffix.lower() in {".sh", ".bash"}
         interpreter = sys.executable
         if is_shell:
@@ -186,7 +199,7 @@ class WebhookRouteProcessor:
                 interpreter = _find_bash()
             except RuntimeError as exc:
                 logger.warning("[webhook] script ignored webhook: %s", exc)
-                return False, None
+                return RouteScriptResult(False, None, "")
         try:
             from tools.environments.local import build_subprocess_env
             popen_kwargs = {"creationflags": 0x08000000} if sys.platform == "win32" else {}
@@ -197,16 +210,16 @@ class WebhookRouteProcessor:
             )
         except subprocess.TimeoutExpired:
             logger.warning("[webhook] script timed out: %s", path)
-            return False, None
+            return RouteScriptResult(False, None, "")
         except Exception as exc:
-            logger.warning("[webhook] script execution failed: %s", exc)
-            return False, None
+            logger.warning("[webhook] script execution failed: %s", exc, exc_info=True)
+            return RouteScriptResult(False, None, "")
         stdout, stderr = (result.stdout or "").strip(), (result.stderr or "").strip()
         try:
             from agent.redact import redact_sensitive_text
             stdout, stderr = redact_sensitive_text(stdout), redact_sensitive_text(stderr)
         except Exception as exc:
-            logger.warning("[webhook] Failed to redact script output: %s", exc)
+            logger.warning("[webhook] Failed to redact script output: %s", exc, exc_info=True)
             stdout = stderr = "[REDACTED - redaction failed]"
         if result.returncode != 0:
             # A veto normally says why; rc!=0 with NO output at all is the "interpreter never
@@ -214,13 +227,13 @@ class WebhookRouteProcessor:
             level = logging.WARNING if not stdout and not stderr else logging.INFO
             logger.log(level, "[webhook] script ignored webhook path=%s code=%s stderr=%s", path.name, result.returncode, stderr[:200])
         if result.returncode != 0 or not stdout or stdout == "[SILENT]":
-            return False, None
+            return RouteScriptResult(False, None, "")
         try:
             transformed = json.loads(stdout)
         except json.JSONDecodeError:
             transformed = {**payload, "script_output": stdout}
         if not isinstance(transformed, dict):
             logger.warning("[webhook] script stdout must be a JSON object or text")
-            return False, None
+            return RouteScriptResult(False, None, "")
         silenced = transformed.get("[SILENT]") is True or transformed.get("__hermes_ignore__") is True
-        return (False, None) if silenced else (True, transformed)
+        return RouteScriptResult(False, None, stdout) if silenced else RouteScriptResult(True, transformed, stdout)
