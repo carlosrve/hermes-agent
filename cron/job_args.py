@@ -108,16 +108,10 @@ def _origin_from_env(
 
 
 def _local_delivery_notice(job: dict[str, Any], user_deliver: Optional[str]) -> Optional[str]:
-    """Notice when a created job won't deliver anywhere: CLI/TUI sessions have no capturable
-    origin, so deliver='origin' (or omitted) saves output but never delivers it. None when the
-    user explicitly asked for ``local`` or the job resolves to a real target.
+    """Explain local-only output or a non-push origin's home-channel fallback at creation.
 
-    TUI/CLI sessions cannot be captured as a cron ``origin`` (no ``HERMES_SESSION_PLATFORM``/``CHAT_ID`` is
-    set for them), so a ``deliver="origin"`` request — or an omitted ``deliver`` that defaults to
-    origin-or-local — produces a job that runs and saves output to ``last_output`` but is never delivered
-    back into the session. This is by design (there is no live-delivery channel for local sessions), but
-    silently dropping the user's "tell me when it runs" intent is the trap reported in 51568. Surface it at
-    create time so the agent can relay it instead of promising a delivery that never happens. See #51568.
+    Local origins retain note delivery. Unstamped CLI and stateless HTTP sessions
+    need an explicit target or a configured home channel to receive output.
     """
     if (user_deliver or "").strip().lower() == "local":
         return None
@@ -140,7 +134,7 @@ def _local_delivery_notice(job: dict[str, Any], user_deliver: Optional[str]) -> 
     return (
         "This is a local-only cron job: its output is saved (view it with "
         "cronjob(action='list')) but will NOT be delivered back into this "
-        "session — CLI/TUI and stateless HTTP API sessions have no live-delivery channel. To be "
+        "session — unstamped CLI and stateless HTTP API sessions have no live-delivery channel. To be "
         "notified when it runs, recreate or update the job with deliver set to "
         "a gateway-connected platform, e.g. deliver='telegram' or deliver='all'.")
 
@@ -177,7 +171,7 @@ def _mode_guidance_notes(job: dict[str, Any], user_deliver: Optional[str]) -> li
             parts = target.strip().split(":")
             if (
                 len(parts) == 2
-                and parts[0] not in ("bot-chat", "room", "sms")
+                and parts[0] not in ("bot-chat", "room", "sms", "session")
                 and parts[1]
                 and not parts[1].startswith("#")):
                 notes.append(
@@ -255,11 +249,13 @@ def _normalize_deliver_param(value: Any) -> Optional[str]:
 
 
 def _validate_bot_chat_deliver(deliver: Optional[str]) -> Optional[str]:
-    """Validate ``bot-chat[:<profile>]`` deliver elements at create time: Bot Chat delivery is
-    machine-local, so the profile must exist where the scheduler fires (Desktop rosters may
-    show same-named profiles from other machines). Returns an error string or None."""
+    """Validate local Bot Chat profiles and same-profile session targets before persistence."""
     if not deliver:
         return None
+    from cron.scheduler_preflight import _preflight_check_session_target
+    for part in str(deliver).split(","):
+        if error := _preflight_check_session_target(part.strip()):
+            return error
     try:
         from cron.scheduler_delivery import parse_bot_chat_deliver_token
         from hermes_cli.profiles import normalize_profile_name, profile_exists
@@ -286,7 +282,7 @@ def _resolve_cron_context_deliver(deliver: Optional[str]) -> Optional[str]:
     """Resolve ``origin`` to a concrete target for creates made FROM a cron run (the creating
     session is ephemeral, so by fire time there is no origin). Non-cron sessions: unchanged.
     Cron sessions: ``origin`` (or omitted) becomes the creating run's ``platform:chat_id[:thread]``
-    from HERMES_CRON_AUTO_DELIVER_*, or ``local`` when it has no concrete target; other
+    from HERMES_CRON_AUTO_DELIVER_*, or ``local`` without a target; other
     elements pass through. Otherwise the scheduler would guess a home channel."""
     from gateway.session_context import get_session_env
     from utils import is_truthy_value

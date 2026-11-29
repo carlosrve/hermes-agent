@@ -319,6 +319,25 @@ def has_credential_platform(adapters, owned=None) -> bool:
         getattr(platform, "value", platform) != "local" for platform in adapters or ())
 
 
+def _preflight_check_session_target(part: str) -> Optional[str]:
+    """Reject a session token unless its id exists in the current profile's store."""
+    from hermes_constants import get_hermes_home
+    from persistence_assembly import open_persistence_reader, profile_scope, store_exists
+
+    session_id = _delivery.parse_session_deliver_token(part)
+    if session_id is None and not part.lower().startswith("session:"):
+        return None
+    home = get_hermes_home().resolve()
+    try:
+        if session_id and store_exists(profile_scope(home=home)):
+            with open_persistence_reader(home) as store:
+                if store.sessions.get(session_id) is not None:
+                    return None
+    except Exception:
+        logger.debug("preflight: session target lookup failed", exc_info=True)
+    return f"delivery target '{part}' is not a session in this job's profile"
+
+
 def _preflight_check_delivery(job: dict) -> Optional[str]:
     """Check delivery targets resolve to configured platforms. ``local``/``origin``/``all`` are
     never checked (no gateway-config load). Unknown platform always blocks; known platform blocks
@@ -337,7 +356,11 @@ def _preflight_check_delivery(job: dict) -> Optional[str]:
             part = part.strip()
             if not part or part.lower() in {"local", "origin", "all"}:
                 continue
-            # bot-chat targets deliver via a local subprocess; failures land in last_delivery_error.
+            if error := _preflight_check_session_target(part):
+                return error
+            if _delivery.parse_session_deliver_token(part) is not None:
+                continue
+            # Bot Chat targets use the profile authority, not a platform adapter.
             if _delivery.parse_bot_chat_deliver_token(part) is not None:
                 continue
             if _delivery.parse_room_deliver_token(part) is not None:

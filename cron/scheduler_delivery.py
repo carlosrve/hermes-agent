@@ -675,6 +675,9 @@ def _resolve_single_delivery_target(
     origin = _resolve_origin(job)
     if deliver_value == "local":
         return None
+    session_id = parse_session_deliver_token(deliver_value)
+    if session_id is not None:
+        return {"platform": "session", "chat_id": session_id, "thread_id": None}
     room_address = parse_room_deliver_token(deliver_value)
     if room_address is not None:
         return resolve_room_target(job, room_address)
@@ -1116,27 +1119,6 @@ def _cron_delivery_notify_enabled(cfg: Optional[dict]) -> bool:
     except Exception:
         return True
 
-
-def _record_delivery_verification(job: dict, unverified_targets: list) -> None:
-    """Persist ``last_delivery_unverified``: list of ``platform:chat_id[:thread_id]`` targets acked with no
-    evidence, or None, alongside queued Bot Chat receipts and ``last_delivery_reached_none`` (from the
-    transient ``_delivery_reached_none``: no target received a failed delivery). Never raises."""
-    new_value = list(unverified_targets) or None
-    queued = {target: receipt for target, receipt in
-              job.get("_bot_chat_delivery_receipts", {}).items()
-              if receipt["status"] in ("queued", "claimed")} or None
-    values = {key: value for key, value in {
-        "last_delivery_unverified": new_value, "last_delivery_queued": queued,
-        "last_delivery_reached_none": job.pop("_delivery_reached_none", None) or None,
-    }.items() if (job.get(key) or None) != value}
-    if not values:
-        return
-    job.update(values)
-    try:
-        from cron.jobs import update_job
-        update_job(job["id"], values)
-    except Exception as exc:  # pragma: no cover - defensive
-        logger.debug("Job '%s': could not record delivery verification: %s", job.get("id"), exc)
 
 
 @dataclass
@@ -1817,6 +1799,7 @@ def _deliver_result(
     standalone fallback. ``for_failure=True`` routes failure-category notices through the job's
     ``failure_deliver`` override when present (NS-788). Returns None on success, else an error."""
     job.pop("_bot_chat_delivery_receipts", None)
+    job.pop("_session_delivery_receipts", None)
     job.pop("_notification_all_targets_suppressed", None)
     skipped: list = []
     targets = _resolve_delivery_targets(job, for_failure=for_failure, skipped=skipped)
@@ -1834,7 +1817,7 @@ def _deliver_result(
     external_execution = os.environ.get("_HERMES_CRON_EXTERNAL_WORKER", "")
     if (external_execution and adapters is None
             and external_execution == str(job.get("execution_id") or "")
-            and any(target["platform"] not in (BOT_CHAT_PLATFORM, ROOM_PLATFORM) for target in targets)):
+            and any(target["platform"] not in (BOT_CHAT_PLATFORM, ROOM_PLATFORM, "session") for target in targets)):
         from cron.delivery_queue import enqueue_and_wait
 
         _record_delivery_verification(job, [])
@@ -1924,9 +1907,15 @@ def _deliver_result(
         # A failure notice for a platform that hides warning notifications is a suppressed
         # disposition, not a send; requested (non-failure) results are never gated.
         from gateway.warning_notifications import warning_notifications_enabled
+        policy_platform = "tui" if target["platform"] == "session" else target["platform"]
         if (for_failure and target["platform"] != BOT_CHAT_PLATFORM
-                and not warning_notifications_enabled(target["platform"], user_cfg)):
+                and not warning_notifications_enabled(policy_platform, user_cfg)):
             suppressed_targets += 1
+            continue
+        if target["platform"] == "session":
+            reached += dispatch_session_target(
+                job, content, target["chat_id"], for_failure=for_failure,
+                delivery_errors=delivery_errors, unverified_targets=unverified_targets)
             continue
         # Bot Chat owns admission; never concurrently resume a live owner's transcript.
         if target["platform"] == BOT_CHAT_PLATFORM:
@@ -1987,6 +1976,9 @@ def _deliver_result(
 # Late-bound origin namespace (see module docstring). Imported LAST so this module is fully
 # populated before ``scheduler`` re-exports from it.
 from cron import scheduler as _sched
+from cron.session_delivery import (
+    deliver_to_session_target, dispatch_session_target, parse_session_deliver_token,
+    record_delivery_verification as _record_delivery_verification)
 from cron.scheduler_delivery_room import (
     ROOM_PLATFORM, deliver_to_room, parse_room_deliver_token, resolve_room_target)
 from cron import scheduler_delivery_origin as _origin

@@ -1,9 +1,9 @@
-"""``cron/bot_chat_pending``: Bot Chat outputs whose target owner was not running yet.
+"""``cron/bot_chat_pending``: Bot Chat and session outputs awaiting their profile authority.
 
-``defer`` parks one (a cross-profile target whose gateway is down or still starting), and
+``defer`` parks an output whose target authority is down or still starting, and
 the retired CLI lane left records of the same shape behind. Each still-``queued`` record is handed,
 under its own id, to the target profile's live owner through the canonical
-``tools.bot_live_delivery.deliver_to_live_owner`` door (idempotent per id). Records are
+``tools.bot_live_delivery`` door (idempotent per id), preserving an explicit session destination. Records are
 never deleted: they keep their final status as evidence, exactly as the old drain did.
 A ``claimed`` record was an uncertain CLI turn and is never resent.
 """
@@ -27,10 +27,19 @@ def defer(key: str, job: dict, content: str, home: Path, *, for_failure: bool) -
     root = get_hermes_home().resolve() / "cron" / "bot_chat_pending"
     make_user_dir(root, parents=True, exist_ok=True, mode=0o700)
     path = root / f"{key}.json"
+    if path.exists() and job.get("_session_delivery_target"):
+        from cron.scheduler_delivery import bot_chat_message
+        previous = json.loads(path.read_text(encoding="utf-8-sig"))
+        if (previous.get("session_id") != job["_session_delivery_target"]
+                or previous.get("for_failure") != for_failure
+                or bot_chat_message(previous.get("job") or {}, previous["content"]) != bot_chat_message(job, content)):
+            raise ValueError("delivery id already belongs to a different payload")
     if not path.exists():  # an existing record (queued or already transferred) keeps its status
         atomic_json_write(path, dict(
             id=key, status="queued", job={k: job[k] for k in ("id", "name") if k in job}, content=content,
-            home=str(home), for_failure=for_failure, sequence=time.time_ns()), fsync_dir=True, mode=0o600)
+            home=str(home), for_failure=for_failure, sequence=time.time_ns(),
+            **({"session_id": job["_session_delivery_target"]} if job.get("_session_delivery_target") else {})),
+            fsync_dir=True, mode=0o600)
 
 
 def _queued(root: Path) -> list[tuple[Path, dict]]:
@@ -66,7 +75,7 @@ def _dispose(path: Path, record: dict) -> bool:
     from cron.scheduler_delivery import BOT_CHAT_POLICY_PLATFORM, bot_chat_message
     from gateway.warning_notifications import warning_notifications_enabled
     from hermes_cli.config_effective import load_user_config_effective
-    from tools.bot_live_delivery import deliver_to_live_owner, find_canonical_live_owner
+    from tools.bot_live_delivery import deliver_to_live_owner, deliver_to_session, find_canonical_live_owner
 
     if reason := _malformed(record):
         record.update(status="ambiguous", error=reason)
@@ -80,15 +89,26 @@ def _dispose(path: Path, record: dict) -> bool:
         record.update(status="suppressed", error=None)
     else:
         try:
-            owner = find_canonical_live_owner(home)
-        except ValueError:
-            return False  # Owner not ready: discovery uncertainty is not a disposition.
-        if owner is None:
-            return False
-        try:
-            receipt = deliver_to_live_owner(
-                home, owner, bot_chat_message(record.get("job") or {}, record["content"]),
-                delivery_id=record["id"], notification_category="diagnostic" if for_failure else "result")
+            message = bot_chat_message(record.get("job") or {}, record["content"])
+            category = "diagnostic" if for_failure else "result"
+            if session_id := record.get("session_id"):
+                from cron.session_delivery import _refusal_receipt
+                from hermes_cli.gateway_client import GatewayRPCError
+                from persistence.core.errors import AuthorityRefusal
+                try:
+                    receipt = deliver_to_session(home, session_id, message, delivery_id=record["id"],
+                                                 notification_category=category, source="cron")
+                except (AuthorityRefusal, GatewayRPCError) as exc:
+                    receipt = _refusal_receipt(exc, record["id"])
+            else:
+                try:
+                    owner = find_canonical_live_owner(home)
+                except ValueError:
+                    return False  # Owner not ready: discovery uncertainty is not a disposition.
+                if owner is None:
+                    return False
+                receipt = deliver_to_live_owner(home, owner, message, delivery_id=record["id"],
+                                                notification_category=category)
         except Exception as exc:
             # The door is idempotent per id (a replay returns the existing receipt), so the
             # record stays queued for the next tick; log loudly once, quietly after.
