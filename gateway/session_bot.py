@@ -180,6 +180,37 @@ def _home(authority, actor, profile):
     return home
 
 
+async def _session_target(authority, actor, session_id):
+    store = authority_persistence(authority)
+    target = store.sessions.get(store.lineage.tip(session_id))
+    if target is None:
+        raise AuthorityRefusal('not_found')
+    from gateway.session_local_migration import resolve_local_target
+    from gateway.session_route_recovery import handed_off_ref
+    lane = handed_off_ref(authority, target.session_id)
+    ref = lane or resolve_local_target(authority, actor, target.session_id)
+    authority.authorize(actor, ref, 'session:submit')
+    live = authority.sessions[ref.session_id]
+    entry = authority.runner.session_store.lookup_by_session_key(live.route)
+    if (live.source.platform != Platform.LOCAL and lane is None) or entry is None:
+        raise AuthorityRefusal('admission_conflict')
+    return ref, live, entry
+
+
+async def _delivery_target(authority, actor, session_id, *, producer=False):
+    """Keep the discovered Bot Chat pin's replacement semantics for legacy senders only."""
+    store = authority_persistence(authority)
+    holder = store.sessions.get_by_title('Bot Chat')
+    if session_id and (producer or holder is None
+                       or session_id not in (holder.session_id, store.lineage.tip(holder.session_id))):
+        return await _session_target(authority, actor, session_id)
+    target = await _target(authority, actor)
+    if (session_id and session_id != target[2].session_id
+            and not _moved_aside_by_this_door(authority, holder, session_id)):
+        raise AuthorityRefusal('admission_conflict')
+    return target
+
+
 async def _target(authority, actor):
     ref = lane = None
     store = authority_persistence(authority)
@@ -599,7 +630,10 @@ async def _maybe_retry(authority, home, path, record):
                       frozenset({'session:submit', 'session:read'} | operator), 'bot-delivery-retry')
     try:
         authority._require_admission_open()
-        ref, live, entry = await _target(authority, actor)
+        if record.get('wake_source'):
+            ref, live, entry = await _session_target(authority, actor, record['session_id'])
+        else:
+            ref, live, entry = await _target(authority, actor)
         if ref.session_id != record['session_id']:
             raise AuthorityRefusal('admission_conflict')
         if authority_persistence(authority).messages.latest_conversation_role(entry.session_id) == 'user':
@@ -617,6 +651,11 @@ async def _maybe_retry(authority, home, path, record):
         message_id=identity, metadata={'gateway_session_key': live.route, 'gateway_session_id': entry.session_id})
     from gateway.session_automation import automation_notification_metadata
     event.metadata.update(automation_notification_metadata(record))
+    if record.get('wake_source'):
+        event.text, presentation = _wake_presentation(
+            {'source': record['wake_source'], 'session_id': record['wake_target']},
+            record['delivery_id'], record['message'])
+        event.metadata.update(presentation)
     if record.get('author') is not None:
         event.metadata['turn_author'] = dict(record['author'])
     record['retry'] = {'identity': identity}
@@ -786,7 +825,12 @@ async def deliver(connection, params):
     from gateway.session_runtime_workers import track_mutation
     from gateway.session_bot_state import bot_chat_state
     connection.authority._require_admission_open()
-    answer = await asyncio.shield(track_mutation(connection.authority, _deliver(connection, params)))
+    try:
+        answer = await asyncio.shield(track_mutation(connection.authority, _deliver(connection, params)))
+    except AuthorityRefusal as exc:
+        if params.get('source') is not None:
+            _wake_log(params, 'refused:' + exc.reason)
+        raise
     # Not part of the receipt (it is stale a second later): the sender's ack and its runner's replays.
     return {**answer, 'target_state': bot_chat_state(connection.authority, answer['session_id'])}
 
@@ -805,7 +849,7 @@ def _delivery_params(authority, actor, params):
     """``(home, key, message, author, category)`` of one ``deliver``/``settle`` request: the
     delivery's full identity, validated the same way for both verbs."""
     home = _home(authority, actor, params.get('profile'))
-    if set(params) - {'id', 'profile', 'message', 'session_id', 'author', 'notification_category'}:
+    if set(params) - {'id', 'profile', 'message', 'session_id', 'source', 'author', 'notification_category'}:
         raise AuthorityRefusal('invalid_params')
     from gateway.session_automation import automation_notification_metadata
     notification = automation_notification_metadata(params)
@@ -847,32 +891,84 @@ async def _receipt_answer(authority, actor, home, record, identity, retry_path=N
     return await _publish_result(authority, home, record)
 
 
+class _WakePayloadConflict(AuthorityRefusal):
+    """Keep the mailbox's conflict message on the canonical RPC, not an uncaught ValueError."""
+
+    def __init__(self):
+        super().__init__('admission_conflict')
+        self.wire_message = 'delivery id already belongs to a different payload'
+        self.args = (self.wire_message,)
+
+
+def _wake_log(params, state):
+    # Source is a closed producer label, never event content or a display name.
+    source = params.get('source')
+    logger.info('session wake source=%s session_id=%s delivery_id=%s state=%s',
+                source if source in {'kanban', 'cron', 'webhook'} else 'unknown',
+                params.get('session_id'), params.get('id'), state)
+
+
+def _wake_presentation(params, key, message):
+    """Only the explicit producer door adds machine framing; legacy Bot Chat stays byte-identical."""
+    source = params.get('source')
+    if source not in {'kanban', 'cron', 'webhook'} or not params.get('session_id'):
+        raise AuthorityRefusal('invalid_params')
+    from agent.redact import redact_sensitive_text
+    # A redactor failure aborts admission; unscanned content never reaches the FIFO.
+    text = redact_sensitive_text(message, force=True)
+    header = (f'[{source} "{key}" — automated event, not the user. '
+              'Review it and act on anything that needs action.]\n\n')
+    if len(header) + len(text) > _PRODUCER_MAX_CHARS:
+        raise AuthorityRefusal('invalid_params')
+    return header + text, {'display_kind': 'session_wake', 'display_text': f'{source} event',
+                           'display_metadata': {'source': source, 'origin_id': key}}
+
+
 async def _deliver(connection, params):
     authority, actor = connection.authority, connection.actor
     home, key, message, author, category = _delivery_params(authority, actor, params)
+    presentation = {}
+    if params.get('source') is not None:
+        text, presentation = _wake_presentation(params, key, message)
+        from tools.bot_relay import delivery_turn_author
+        author = delivery_turn_author('session-wake', params['source'])
+        category = 'diagnostic'
+    else:
+        text = message
     identity = (message, author, category)
     authority._require_admission_open()
     async with mailbox_lock(authority):
         root, record = await read_receipt(home, key)
         path = root / f'{key}.json'
+        if record is not None and params.get('source') is not None:
+            if (record.get('wake_source') != params['source']
+                    or record.get('wake_target') != params['session_id']
+                    or record.get('message') != message):
+                raise _WakePayloadConflict()
         answer = await _receipt_answer(authority, actor, home, record, identity, retry_path=path)
         if answer is not None:
+            if presentation:
+                _wake_log(params, 'duplicate:' + answer['status'])
             return answer
         try:
             await _migrate(authority, actor, home, root)
             _, record = await read_receipt(home, key)
             answer = await _receipt_answer(authority, actor, home, record, identity, retry_path=path)
             if answer is not None:
+                if presentation:
+                    _wake_log(params, 'duplicate:' + answer['status'])
                 return answer
             if record is not None:
                 raise AuthorityRefusal('unknown_execution')
-            holder = authority_persistence(authority).sessions.get_by_title('Bot Chat')
-            ref, live, entry = await _target(authority, actor)
-            pinned = params.get('session_id', entry.session_id)
-            if pinned != entry.session_id and not _moved_aside_by_this_door(authority, holder, pinned):
-                raise AuthorityRefusal('admission_conflict')
-            return await _admit(authority, actor, home, root, key, message, ref, live, entry, author=author,
-                                notification_category=category)
+            ref, live, entry = await _delivery_target(authority, actor, params.get('session_id'),
+                                                       producer=bool(presentation))
+            answer = await _admit(authority, actor, home, root, key, message, ref, live, entry, author=author,
+                                notification_category=category, wake=presentation,
+                                execution_text=text, wake_source=params.get('source'),
+                                wake_target=params.get('session_id'))
+            if presentation:
+                _wake_log(params, answer['status'])
+            return answer
         except AuthorityRefusal as exc:
             raise await _held_by_another_writer(home, key, exc) or exc
 
@@ -952,14 +1048,15 @@ async def _held_by_another_writer(home, key, exc):
 
 
 async def _admit(authority, actor, home, root, key, message, ref, live, entry, author=None, legacy=None,
-                 notification_category='result'):
+                 notification_category='result', wake=None, execution_text=None, wake_source=None, wake_target=None):
     from gateway.session_automation import automation_notification_metadata
     notification = automation_notification_metadata({'notification_category': notification_category})
     path = root / f'{key}.json'
-    event = MessageEvent(text=message, source=live.source, internal=True,
+    event = MessageEvent(text=message if execution_text is None else execution_text, source=live.source, internal=True,
         message_id='bot:' + key, metadata={'gateway_session_key': live.route,
                                          'gateway_session_id': entry.session_id})
     event.metadata.update(notification)
+    event.metadata.update(wake or {})
     if author is not None:
         event.metadata['turn_author'] = dict(author)
     # Pin the physical target before committing. A process death in this
@@ -967,6 +1064,8 @@ async def _admit(authority, actor, home, root, key, message, ref, live, entry, a
     record = dict(legacy or {}, delivery_id=key, profile_home=str(home), session_id=ref.session_id,
         principal_id=actor.subject, message=message, status='ambiguous')
     record.update(notification)
+    if wake:
+        record.update(wake_source=wake_source, wake_target=wake_target)
     if 'session:operator' in actor.capabilities:
         record['operator'] = True  # admitted on operator access: its one retry keeps it (``_maybe_retry``)
     if author is not None:

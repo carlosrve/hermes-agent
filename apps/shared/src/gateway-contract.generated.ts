@@ -5627,6 +5627,7 @@ export interface CanonicalBotDeliverParams {
   message: string
   id: string
   session_id?: string | null
+  source?: string | null
   author?: Record<string, unknown> | null
   notification_category?: string | null
 }

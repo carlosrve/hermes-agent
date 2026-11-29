@@ -396,6 +396,16 @@ def automation_display_metadata(metadata):
     if (kind not in PRODUCER_CARD_KINDS or not isinstance(text, str) or not text.strip()
             or len(text) > _DISPLAY_TEXT_LIMIT or (kind == 'plugin_card') != ('plugin_card' in metadata)):
         raise AuthorityRefusal('invalid_params')
+    if kind == 'session_wake':
+        details = metadata.get('display_metadata')
+        if (not isinstance(details, dict) or set(details) != {'source', 'origin_id'}
+                or details['source'] not in {'kanban', 'cron', 'webhook'}
+                or not isinstance(details['origin_id'], str) or not 32 <= len(details['origin_id']) <= 64
+                or any(c not in '0123456789abcdef' for c in details['origin_id'])):
+            raise AuthorityRefusal('invalid_params')
+        return {'display_kind': kind, 'display_text': text, 'display_metadata': dict(details)}
+    if 'display_metadata' in metadata:
+        raise AuthorityRefusal('invalid_params')
     if kind != 'plugin_card':
         return {'display_kind': kind, 'display_text': text}
     from gateway.plugin_cards import card_descriptor
@@ -414,7 +424,7 @@ def automation_display_metadata(metadata):
 # proof at execution from the target the pre-claim check validated, and the turn's resolver reads it.
 _AUTOMATION_METADATA = frozenset({'gateway_session_key', 'gateway_session_id', 'automation_identities',
     'turn_author', 'notification_origin', 'original_trigger_message_id', 'notification_category',
-    'display_kind', 'display_text', 'gateway_proven_session_id', 'gateway_completion_ids', 'heartbeat_tick',
+    'display_kind', 'display_text', 'display_metadata', 'gateway_proven_session_id', 'gateway_completion_ids', 'heartbeat_tick',
     'completion_wakes_parent', 'completion_resumes_parent', 'requester_user_id', 'plugin_card'})
 
 

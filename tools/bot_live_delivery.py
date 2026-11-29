@@ -283,6 +283,26 @@ def deliver_to_live_owner(
                  notification_category=notification_category)
 
 
+def deliver_to_session(
+    profile_home: Path | str, session_id: str, message: str, *, delivery_id: str,
+    notification_category: str = "result", source: str,
+) -> dict[str, Any]:
+    """Submit to this home's existing authority, without discovering or creating Bot Chat."""
+    if source not in ('kanban', 'cron', 'webhook'):
+        raise ValueError("invalid session wake source")
+    if not isinstance(session_id, str) or not session_id.strip():
+        raise ValueError("session_id must be a nonempty string")
+    if not isinstance(message, str):
+        raise ValueError("message must be a string")
+    if notification_category not in ('result', 'diagnostic'):
+        raise ValueError("invalid notification category")
+    home = Path(profile_home).resolve()
+    return authority_delivery(home, dict(
+        id=_delivery_id(delivery_id), session_id=session_id, message=message, source=source,
+        profile=home.name if home.parent.name == "profiles" else "default",
+        notification_category=notification_category))
+
+
 def settle_held_delivery(profile_home: Path | str, owner: dict[str, Any], message: str, *, delivery_id: str,
                          author: dict[str, Any] | None = None) -> dict[str, Any]:
     """Finalize a refusal marked ``admitted: false`` under the same identity: the owner's terminal
