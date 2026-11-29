@@ -29,3 +29,12 @@ Este archivo solo numera escenarios para los contratos de tester; ante conflicto
   Cuando se devuelve la respuesta
   Entonces el texto no contiene "Bot Chat"
   ```
+
+# Requisitos SESSION-WAKE PR3 (webhook) — vista derivada, cobertura posterior al freeze (D-SW-21/22)
+
+## SW-31 stdout de `script` no-objeto
+- **SC-31.1** Dado una ruta con `script` cuyo stdout es JSON válido array (`[1, 2]`), cuando se ejecuta el filtro, entonces `keep=False`, `payload=None`, stdout `''`; en la ruta `deliver: session` el webhook responde `{"status":"ignored","reason":"script"}` y no despierta sesión.
+- **SC-31.2** Dado stdout JSON escalar (`42`, `"just a string"`), mismo resultado que SC-31.1.
+- **SC-31.3 (control verde)** Dado stdout objeto JSON (`{"z": 2, "a": 1}` multilínea), `keep=True` y el stdout literal se conserva.
+- **SC-31.4 (control verde)** Dado stdout texto plano con espacios/saltos exteriores, `keep=True` y stdout con trim exterior (`padded body`).
+- **SC-31.5 (sensibilidad)** Con un mutante temporal local que quite `isinstance(transformed, dict)` en `gateway/platforms/webhook_filters.py`, SC-31.1/31.2 deben fallar; el mutante no se commitea.
