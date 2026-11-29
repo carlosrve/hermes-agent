@@ -1311,6 +1311,14 @@ A "wake" forges a synthetic inbound message to the destination gateway agent so 
 
 `--chat-type` (`dm` | `group` | `channel` | `thread`) records the originating chat's type so a woken turn resolves the operator's **real** session: `build_session_key` keys groups, channels, and threads differently from DMs, so an inaccurate `chat_type` would route the wake into a separate, context-less session. The `/kanban` auto-subscribe and slash-command paths capture this automatically — you only set it by hand when subscribing a chat from a script or cron. Omit it to leave an existing subscription unchanged (new subscriptions default to `dm`).
 
+### Cold sessions: a kanban event wakes the closed session
+
+A terminal event normally reaches a session through its per-session notification poller, which only runs while that session is loaded in a gateway. When the subscribed session is **not loaded** — the chat was closed, the app restarted, or the turn runs under `hermes serve` — a process-level watcher serves the subscription instead: it admits the event through the durable session-delivery path (not as a chat message), and the session **wakes and runs the event as a turn**. No window needs to be open, and no new session is created.
+
+That turn is an **automated notification, not a user message**: it carries a bot author (never your identity) and a header stating that it is an automated event, and terminal events are delivered silently — the agent acts on the event without answering you. Several unseen events for the same subscription that pile up between two polls are coalesced into one turn, one text block per event in event order.
+
+Waking is at-most-once per event: the delivery id is derived from the event range, so a crash between admitting a wake and recording it replays the same id and the mailbox deduplicates it instead of producing a second turn. An **archived session** can still be woken (archiving is a soft hide). A **deleted session** is not retried: its subscription is removed on the final refusal. A subscription whose session lives in another profile's store is left alone — that profile's own process serves it. Subscriptions themselves retire when the **card** is archived.
+
 ### Multi-profile setups: delivery is profile-owned
 
 In a one-gateway-per-profile deployment (one dispatcher, separate gateway
