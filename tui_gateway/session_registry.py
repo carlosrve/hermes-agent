@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import re
+import typing
+from pathlib import Path
 
 from .method_ctx import bind_module
 
@@ -849,6 +851,37 @@ def _main_runtime_from_agent(agent) -> dict | None:
         elif field == "api_key" and callable(value):
             runtime[field] = value
     return runtime or None
+
+
+def start_process_kanban_wake() -> typing.Callable[[], None]:
+    """Start the one process-level kanban watcher for sessions this authority does not hold
+    loaded (SW-10/SW-16). ``hermes serve`` calls it once it hosts the in-process gateway.
+
+    The loop is bound by its ``profile_home`` argument, never by the ambient runtime scope: the
+    launch profile is this authority, and a subscription whose ``chat_id`` is not in that
+    profile's ``state.db`` belongs to another process and is left untouched (SW-10/D-SW-1).
+    Live sessions are handed to the loop so it never races their own poller for an event.
+    """
+    import tui_gateway.server as gateway
+    from hermes_constants import get_hermes_home
+    from .session_wake import start_kanban_wake_loop
+
+    def _loaded_session_ids() -> tuple[str, ...]:
+        with gateway._sessions_lock:
+            live = [(str(sid), dict(record)) for sid, record in gateway._sessions.items()]
+        ids: set[str] = set()
+        for sid, record in live:
+            if record.get("_finalized"):
+                continue
+            ids.add(sid)
+            ids.add(str(record.get("session_key") or ""))
+        ids.discard("")
+        return tuple(ids)
+
+    return start_kanban_wake_loop(
+        profile_home=Path(get_hermes_home()),
+        loaded_session_ids=_loaded_session_ids,
+    )
 
 
 def register(server):
