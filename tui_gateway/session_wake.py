@@ -8,9 +8,11 @@ it and never runs a turn of its own (SW-D1: one gate, no second queue).
 
 Admission happens before the cursor moves: the delivery id is deterministic over the
 whole coalesced event range, ``deliver_to_session`` is called first, and only then is
-``last_event_id`` advanced with the existing compare-and-set claim. A crash in between
-re-admits the same id, which the mailbox deduplicates (SW-5), so no event is lost and
-no turn is duplicated.
+``last_event_id`` advanced with the existing compare-and-set claim. The watcher keeps its
+own receipt of every admitted range (D-SW-10), so a crash in that window acknowledges the
+prefix next tick instead of serving it again, and events that arrived after it go out as
+one delivery over their own range (SW-11). A crash *inside* ``deliver`` leaves no such
+receipt: the replay re-sends the same id and the mailbox answers ``duplicate`` (SW-5).
 """
 
 from __future__ import annotations
@@ -79,6 +81,85 @@ def kanban_wake_id(
     return hashlib.sha256(
         json.dumps(parts, separators=(",", ":"), ensure_ascii=False).encode("utf-8")
     ).hexdigest()
+
+
+_WAKE_RECEIPT_DIR = "session_wake_receipts"
+
+
+def _wake_receipt_dir(home: Path) -> Path:
+    return Path(home).resolve() / "runtime" / _WAKE_RECEIPT_DIR
+
+
+def _wake_receipt_path(home: Path, delivery_id: str) -> Path:
+    return _wake_receipt_dir(home) / f"{delivery_id}.json"
+
+
+def _admitted_prefix_end(
+    home: Path,
+    board: str,
+    task_id: str,
+    platform: str,
+    chat_id: str,
+    thread_id: str | None,
+    first_event_id: int,
+    last_event_id: int,
+) -> int | None:
+    """Highest event id this watcher already admitted as ``[first_event_id..k]`` (SW-11).
+
+    Probing the whole range's prefixes is what survives a crash between admission and the
+    cursor CAS: the range an earlier tick admitted is still a prefix of the unseen events,
+    so its receipt names exactly how far to advance before serving the new suffix.
+    """
+    folder = _wake_receipt_dir(home)
+    for k in range(int(last_event_id), int(first_event_id) - 1, -1):
+        key = kanban_wake_id(board, task_id, platform, chat_id, thread_id, first_event_id, k)
+        if (folder / f"{key}.json").is_file():
+            return k
+    return None
+
+
+def _write_wake_receipt(
+    home: Path,
+    *,
+    delivery_id: str,
+    board: str,
+    task_id: str,
+    platform: str,
+    chat_id: str,
+    thread_id: str | None,
+    first_event_id: int,
+    last_event_id: int,
+    message: str,
+    status: str,
+) -> None:
+    """Record an admitted range here, before the cursor CAS (D-SW-10).
+
+    The 0600 file is the watcher's own evidence that ``deliver`` returned for this range; it
+    keeps the raw message, while the turn and the logs are redacted.
+    """
+    from hermes_dir_acl import make_user_dir
+    from utils import atomic_json_write
+
+    path = _wake_receipt_path(home, delivery_id)
+    make_user_dir(path.parent, mode=0o700, parents=True, exist_ok=True)
+    atomic_json_write(
+        path,
+        {
+            "delivery_id": delivery_id,
+            "board": board,
+            "task_id": task_id,
+            "platform": platform,
+            "chat_id": chat_id,
+            "thread_id": thread_id,
+            "first_event_id": int(first_event_id),
+            "last_event_id": int(last_event_id),
+            "status": status,
+            "message": message,
+        },
+        sort_keys=True,
+        fsync_dir=True,
+        mode=0o600,
+    )
 
 
 def kanban_wake_tick(
@@ -169,16 +250,24 @@ def _own_store(home: Path):
     """Read-only handle on this profile's store, or ``None`` when it has none yet."""
     from persistence_assembly import open_persistence_reader, profile_scope, store_exists
 
-    scope = profile_scope(home=home)
+    # Only opening the store is guarded: an exception raised by the tick itself must reach the
+    # caller instead of being answered with a second ``yield`` (a generator cannot resume).
     try:
-        if not store_exists(scope):
-            yield None
-            return
-        with open_persistence_reader(home) as store:
-            yield store
+        exists = store_exists(profile_scope(home=home))
+    except Exception as exc:
+        logger.warning("kanban wake: profile store unavailable for %s: %s", home, exc, exc_info=True)
+        exists = False
+    if not exists:
+        yield None
+        return
+    try:
+        handle = open_persistence_reader(home)
     except Exception as exc:
         logger.warning("kanban wake: profile store unavailable for %s: %s", home, exc, exc_info=True)
         yield None
+        return
+    with handle as store:
+        yield store
 
 
 def _session_exists(store, chat_id: str) -> bool:
@@ -245,8 +334,6 @@ def _tick_sub(
     loaded: set[str],
     deliver: Callable[..., Any],
 ) -> WakeResult | None:
-    from hermes_cli import kanban_db as kb
-    from hermes_cli import kanban_db_notify as notify
     from persistence.core.errors import AuthorityRefusal
 
     chat_id = str(sub.get("chat_id") or "")
@@ -258,8 +345,10 @@ def _tick_sub(
     task_id = str(sub.get("task_id") or "")
     platform = str(sub.get("platform") or "")
     thread_id = str(sub.get("thread_id") or "") or None
+    first_event_id = int(events[0].id)
+    last_event_id = int(events[-1].id)
     delivery_id = kanban_wake_id(
-        slug, task_id, platform, chat_id, thread_id, events[0].id, events[-1].id
+        slug, task_id, platform, chat_id, thread_id, first_event_id, last_event_id
     )
 
     def result(outcome: str, status: str) -> WakeResult:
@@ -269,8 +358,8 @@ def _tick_sub(
             platform=platform,
             chat_id=chat_id,
             thread_id=thread_id,
-            first_event_id=int(events[0].id),
-            last_event_id=int(events[-1].id),
+            first_event_id=first_event_id,
+            last_event_id=last_event_id,
             delivery_id=delivery_id,
             outcome=outcome,
             status=status,
@@ -280,6 +369,32 @@ def _tick_sub(
         # Absent at scan: another authority owns this subscription. Leave the row and its
         # cursor alone; it is not this loop's event to deliver or to retire (SW-10/D-SW-1).
         return result("ignored_foreign", "")
+
+    admitted = _admitted_prefix_end(
+        home, slug, task_id, platform, chat_id, thread_id, first_event_id, last_event_id
+    )
+    if admitted is not None:
+        # A crash between admission and the cursor CAS left this watcher's own receipt:
+        # acknowledge that prefix and serve only the events that arrived after it (SW-11).
+        if not _advance_cursor(conn, sub, old_cursor, admitted):
+            logger.warning(
+                "kanban wake: lost cursor CAS at prefix %s for board=%s task=%s session=%s; "
+                "another poller owns the range, not retrying",
+                admitted, slug, task_id, chat_id,
+            )
+            return result("duplicate", "")
+        if admitted >= last_event_id:
+            logger.info(
+                "kanban wake: duplicate board=%s task=%s session=%s range=%s..%s watcher receipt",
+                slug, task_id, chat_id, first_event_id, last_event_id,
+            )
+            return result("duplicate", "")
+        events = [event for event in events if int(event.id) > admitted]
+        old_cursor = admitted
+        first_event_id = int(events[0].id)
+        delivery_id = kanban_wake_id(
+            slug, task_id, platform, chat_id, thread_id, first_event_id, last_event_id
+        )
 
     duplicate = _already_admitted(home, delivery_id)
     task = _get_task(conn, task_id)
@@ -321,6 +436,19 @@ def _tick_sub(
             )
             return result("retry", type(exc).__name__)
         status = str((receipt or {}).get("status") or "")
+        _write_wake_receipt(
+            home,
+            delivery_id=delivery_id,
+            board=slug,
+            task_id=task_id,
+            platform=platform,
+            chat_id=chat_id,
+            thread_id=thread_id,
+            first_event_id=first_event_id,
+            last_event_id=last_event_id,
+            message="\n".join(texts),
+            status=status,
+        )
 
     _advance_cursor(conn, sub, old_cursor, events[-1].id)
     if task is not None and getattr(task, "status", "") == "archived":
