@@ -105,6 +105,17 @@ def _(rid, params: dict, _root=_relay_root) -> dict:
     home = roster.get(resolved)
     if home is None:
         return _err(rid, 4092, f"no profile '{profile}' on this gateway", data={'reason': 'unknown_profile'})
+    if "source" in params:
+        # ``source`` selects the internal session-wake producer door (kanban/cron/webhook). A
+        # client relay is never one: accepting it would let a gateway client forge a wake turn.
+        return _err(rid, 4090, 'invalid_params', data={'reason': 'invalid_params'})
+    if params.get("session_id") is not None:
+        # The only session a client may name is the target profile's own Bot Chat. Any other
+        # target is a producer wake and belongs to the internal door, not to this bridge.
+        from tools.bot_live_delivery import _bot_chat_tip
+
+        if str(params["session_id"]) != (_bot_chat_tip(Path(home)) or ""):
+            return _err(rid, 4090, 'invalid_params', data={'reason': 'invalid_params'})
     if isinstance(forwarded.get("message"), str):
         # The sender stamped itself with its bare @handle; a relayed "@hermes" is ANOTHER machine's
         # default, so re-stamp it with the form this gateway can reply to (#103731).
