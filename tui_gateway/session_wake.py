@@ -42,6 +42,19 @@ logger = logging.getLogger(__name__)
 _FINAL_REFUSALS = frozenset({"not_found", "profile_mismatch", "permission_denied"})
 
 
+def _refusal_reason(exc: BaseException) -> str:
+    """The bounded reason code of a delivery refusal (D-SW-11.2).
+
+    In-process refusals carry ``reason``; the production producer crosses the authority wire,
+    where the same code arrives on ``GatewayRPCError.data['reason']`` beside a free-text
+    ``wire_message`` (``_WakePayloadConflict``), so the mapping is read first.
+    """
+    data = getattr(exc, "data", None)
+    if isinstance(data, dict) and data.get("reason"):
+        return str(data["reason"])
+    return str(getattr(exc, "reason", "") or exc)
+
+
 @dataclass(frozen=True)
 class WakeResult:
     """One coalesced delivery attempt for one subscription (SW-12, SW-16)."""
@@ -349,6 +362,7 @@ def _tick_sub(
     loaded: Collection[str],
     deliver: Callable[..., Any],
 ) -> WakeResult | None:
+    from hermes_cli.gateway_client import GatewayRPCError
     from persistence.core.errors import AuthorityRefusal
 
     chat_id = str(sub.get("chat_id") or "")
@@ -436,8 +450,10 @@ def _tick_sub(
                 notification_category="diagnostic",
                 source="kanban",
             )
-        except AuthorityRefusal as exc:
-            reason = str(getattr(exc, "reason", "") or exc)
+        except (AuthorityRefusal, GatewayRPCError) as exc:
+            # The real producer goes through ``_authority_rpc``, so a refusal arrives as a
+            # GatewayRPCError carrying the same reason code as ``data.reason`` (D-SW-11.2).
+            reason = _refusal_reason(exc)
             if reason in _FINAL_REFUSALS:
                 _advance_cursor(conn, sub, old_cursor, events[-1].id)
                 _remove_sub(conn, sub)
