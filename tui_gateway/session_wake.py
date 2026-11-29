@@ -179,7 +179,9 @@ def kanban_wake_tick(
     without being delivered, advanced or removed (SW-10, D-SW-1).
     """
     home = Path(profile_home)
-    loaded = {str(session_id) for session_id in loaded_session_ids if session_id}
+    # Keep the caller's live collection: it may gain a session while this tick scans, and the
+    # admission boundary rechecks it (SW-10).
+    loaded = loaded_session_ids
     deliver = deliver or _default_deliver()
     results: list[WakeResult] = []
     with _own_store(home) as store:
@@ -282,12 +284,16 @@ def _session_exists(store, chat_id: str) -> bool:
         return False
 
 
+def _is_loaded(loaded: Collection[str], chat_id: str) -> bool:
+    return any(str(session_id) == chat_id for session_id in loaded if session_id)
+
+
 def _tick_board(
     slug: str,
     *,
     home: Path,
     store,
-    loaded: set[str],
+    loaded: Collection[str],
     deliver: Callable[..., Any],
 ) -> list[WakeResult]:
     from hermes_cli import kanban_db_connect as kbc
@@ -333,13 +339,13 @@ def _tick_sub(
     slug: str,
     home: Path,
     store,
-    loaded: set[str],
+    loaded: Collection[str],
     deliver: Callable[..., Any],
 ) -> WakeResult | None:
     from persistence.core.errors import AuthorityRefusal
 
     chat_id = str(sub.get("chat_id") or "")
-    if not chat_id or chat_id in loaded:
+    if not chat_id or _is_loaded(loaded, chat_id):
         return None
     old_cursor, events = _unseen(conn, sub)
     if not events:
@@ -347,6 +353,13 @@ def _tick_sub(
     task_id = str(sub.get("task_id") or "")
     platform = str(sub.get("platform") or "")
     thread_id = str(sub.get("thread_id") or "") or None
+    # The session may have been loaded by the per-session poller while this scan ran: recheck
+    # at the admission boundary so the tick never wakes a session that became live (SW-10).
+    if _is_loaded(loaded, chat_id):
+        logger.debug(
+            "kanban wake: session=%s loaded during the scan; left to its poller", chat_id
+        )
+        return None
     first_event_id = int(events[0].id)
     last_event_id = int(events[-1].id)
     delivery_id = kanban_wake_id(
@@ -464,7 +477,16 @@ def _tick_sub(
             status=status,
         )
 
-    _advance_cursor(conn, sub, old_cursor, events[-1].id)
+    if not _advance_cursor(conn, sub, old_cursor, events[-1].id):
+        # The per-session poller claimed this range while the delivery ran (the session was
+        # loaded during the admission window). Log it and do not retry: that window is the one
+        # documented way an event may show a duplicate informational notification.
+        logger.warning(
+            "kanban wake: lost cursor CAS for board=%s task=%s session=%s delivery=%s "
+            "(race with the per-session poller); not retrying",
+            slug, task_id, chat_id, delivery_id,
+        )
+        return result("duplicate" if duplicate else "delivered", status)
     if task is not None and getattr(task, "status", "") == "archived":
         _remove_sub(conn, sub)
         return result("final_removed", "archived")
