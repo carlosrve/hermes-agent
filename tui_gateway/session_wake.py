@@ -36,7 +36,9 @@ logger = logging.getLogger(__name__)
 
 # Refusals about the delivery itself (SW-13): the subscription can never be served, so the
 # cursor is advanced past the batch and the row is removed. Owner-state refusals (a busy
-# session, a full FIFO, storage) are retried next tick with the same id and cursor.
+# session, a full FIFO, storage) are retried next tick with the same id and cursor. Any other
+# refusal is final for this batch only: the cursor advances past it and the subscription stays,
+# because a later event on the same card may still be served.
 _FINAL_REFUSALS = frozenset({"not_found", "profile_mismatch", "permission_denied"})
 
 
@@ -52,7 +54,7 @@ class WakeResult:
     first_event_id: int
     last_event_id: int
     delivery_id: str
-    # "delivered" | "duplicate" | "ignored_foreign" | "final_removed" | "retry"
+    # "delivered" | "duplicate" | "ignored_foreign" | "final_removed" | "refused" | "retry"
     outcome: str
     # Receipt/refusal status; "" when the delivery gate was never called.
     status: str
@@ -424,11 +426,23 @@ def _tick_sub(
                     reason, slug, task_id, chat_id, delivery_id,
                 )
                 return result("final_removed", reason)
+            from gateway.session_bot import _OWNER_STATE_REFUSALS
+
+            if reason in _OWNER_STATE_REFUSALS:
+                logger.info(
+                    "kanban wake: retrying %s for board=%s task=%s session=%s delivery=%s",
+                    reason, slug, task_id, chat_id, delivery_id,
+                )
+                return result("retry", reason)
+            # Final for this batch only: the delivery will never admit these events, but the
+            # subscription may still serve later ones, so the cursor moves and the row stays.
+            _advance_cursor(conn, sub, old_cursor, events[-1].id)
             logger.info(
-                "kanban wake: retrying %s for board=%s task=%s session=%s delivery=%s",
+                "kanban wake: refusal %s for board=%s task=%s session=%s delivery=%s; "
+                "cursor advanced, subscription kept",
                 reason, slug, task_id, chat_id, delivery_id,
             )
-            return result("retry", reason)
+            return result("refused", reason)
         except Exception as exc:  # never acknowledge an admission whose outcome is unknown
             logger.warning(
                 "kanban wake: delivery %s failed (%s: %s); cursor kept",
