@@ -71,6 +71,7 @@ class CanonicalBotDeliverParams(Params):
     message: str
     id: str
     session_id: str | None = None
+    source: str | None = None
     author: dict[str, JsonValue] | None = None
     notification_category: str | None = None
 

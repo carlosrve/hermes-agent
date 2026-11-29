@@ -8407,6 +8407,18 @@
             "default": null,
             "title": "Session Id"
           },
+          "source": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Source"
+          },
           "author": {
             "anyOf": [
               {
