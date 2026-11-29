@@ -84,11 +84,11 @@ Routes define how different webhook sources are handled. Each route is a named e
 | `profile` | No | Profile authorized to execute this route when `gateway.multiplex_profiles` is enabled. Omit it for a default-profile-only route; set a profile name (for example `coder`) to bind the route and its secret to `/p/coder/webhooks/<route>`. Dynamic subscriptions set it with `hermes webhook subscribe <name> --route-profile coder`. |
 | `prompt` | No | Template string with dot-notation payload access (e.g. `{pull_request.title}`). If omitted, the full JSON payload is dumped into the prompt. Payload fields are untrusted — see [Authenticated does not mean trusted](#authenticated-does-not-mean-trusted). |
 | `filters` | No | Declarative payload filters evaluated after auth/body/event filtering and before agent or direct delivery work. Non-matches return `{"status":"ignored","reason":"filter"}` with HTTP 200. |
-| `script` | No | Filter/transform script under `~/.hermes/scripts/`. The webhook payload is passed as JSON on stdin. JSON object stdout replaces the payload before templating; text stdout is exposed as `script_output`; empty stdout, `[SILENT]`, or a nonzero exit code ignores the webhook. |
+| `script` | No | Filter/transform script under `~/.hermes/scripts/`. The webhook payload is passed as JSON on stdin. JSON object stdout replaces the payload before templating; text stdout is exposed as `script_output`. For `deliver: session`, stdout is instead the literal message body: redacted, stripped of leading and trailing whitespace, and delivered verbatim inside the automated-event frame. Empty stdout, `[SILENT]`, a nonzero exit code, or stdout that parses as JSON but is not an object (an array or a scalar) ignores the webhook. |
 | `skills` | No | List of skill names to load for the agent run. |
 | `toolsets` | No | List of toolset keys (e.g. `["terminal", "file", "web"]`) that **replaces** the platform-level webhook toolset for runs triggered by this route only. Manual config edit only — not settable via `hermes webhook subscribe`, so agent-created subscriptions cannot self-grant elevated tools. Names are validated the same way as `platform_toolsets` entries (unknown or platform-restricted names are dropped). See [Per-route toolsets](#per-route-toolsets). |
-| `deliver` | No | Where to send the response: `github_comment`, `telegram`, `discord`, `slack`, `signal`, `sms`, `whatsapp`, `matrix`, `mattermost`, `homeassistant` (plugin), `email`, `dingtalk`, `feishu`, `wecom`, `weixin`, `bluebubbles`, `qqbot`, or `log` (default). |
-| `deliver_extra` | No | Additional delivery config — keys depend on `deliver` type (e.g. `repo`, `pr_number`, `chat_id`). Values support the same `{dot.notation}` templates as `prompt`. |
+| `deliver` | No | Where to send the response: `github_comment`, `telegram`, `discord`, `slack`, `signal`, `sms`, `whatsapp`, `matrix`, `mattermost`, `homeassistant` (plugin), `email`, `dingtalk`, `feishu`, `wecom`, `weixin`, `bluebubbles`, `qqbot`, or `log` (default). Use `session` to deliver the event directly to an existing local session instead of running a separate webhook agent. See [Session delivery](#session-delivery). |
+| `deliver_extra` | No | Additional delivery config — keys depend on `deliver` type (e.g. `repo`, `pr_number`, `chat_id`). Values support the same `{dot.notation}` templates as `prompt`, except `session_id`, which is a static destination for `deliver: session`. |
 | `deliver_only` | No | If `true`, skip the agent entirely — the rendered `prompt` template becomes the literal message that gets delivered. Zero LLM cost, sub-second delivery. See [Direct Delivery Mode](#direct-delivery-mode) for use cases. Requires `deliver` to be a real target (not `log`). |
 | `cron_job` | No | Fire an existing cron job (by ID or name) on each event instead of starting a fresh webhook agent session. The rendered `prompt` becomes transient per-run context; the job's own prompt, skills, model, and delivery settings apply. Mutually exclusive with `deliver_only`. See [Event-Triggered Cron Jobs](#event-triggered-cron-jobs). |
 | `coalesce` | No | Debounce rapid distinct events on the same logical entity into one agent run. Block with a required `key` (payload field or template identifying the entity, e.g. `pull_request.number`), optional `window_seconds` (quiet window, default 30) and `max_wait_seconds` (dispatch cap, default 300). See [Event Coalescing](#event-coalescing). Mutually exclusive with `deliver_only` and `cron_job`. |
@@ -345,6 +345,7 @@ The `deliver` field controls where the agent's response goes after processing th
 | Deliver Type | Description |
 |-------------|-------------|
 | `log` | Logs the response to the gateway log output. This is the default and is useful for testing. |
+| `session` | Sends the event directly to an existing local session in the route's profile. Requires authentication and a static `deliver_extra.session_id`. |
 | `github_comment` | Posts the response as a PR/issue comment via the `gh` CLI. Requires `deliver_extra.repo` and `deliver_extra.pr_number`. The `gh` CLI must be installed and authenticated on the gateway host (`gh auth login`). |
 | `telegram` | Routes the response to Telegram. Uses the home channel, or specify `chat_id` in `deliver_extra`. |
 | `discord` | Routes the response to Discord. Uses the home channel, or specify `chat_id` in `deliver_extra`. |
@@ -363,6 +364,55 @@ The `deliver` field controls where the agent's response goes after processing th
 | `bluebubbles` | Routes the response to BlueBubbles (iMessage). Uses the home channel, or specify `chat_id` in `deliver_extra`. |
 
 For cross-platform delivery, the target platform must also be enabled and connected in the gateway. If no `chat_id` is provided in `deliver_extra`, the response is sent to that platform's configured home channel.
+
+### Session delivery {#session-delivery}
+
+Configure `deliver: session` statically in a route to send an automated event to an
+existing local session in the route's profile:
+
+```yaml
+platforms:
+  webhook:
+    enabled: true
+    extra:
+      routes:
+        review:
+          secret: "${REVIEW_WEBHOOK_SECRET}"
+          signature: "github"
+          deliver: "session"
+          deliver_extra:
+            session_id: "existing-local-session-id"
+          prompt: "Review {title}"
+```
+
+The route requires HMAC or token authentication; `INSECURE_NO_AUTH`, an unusable
+secret, a missing or blank `session_id`, and combining `cron_job` with session
+delivery are rejected at load. The existing session authority checks ownership
+inside the route's profile home; there is no cross-profile delivery or config-time
+session-existence check. `session_id` is used literally, not rendered from the payload.
+
+Session routes always use direct delivery, with or without `deliver_only`: no
+separate webhook agent run or throwaway `webhook:` session is created. The target
+session receives an automated-event notification through its normal authority.
+Without a script, the rendered prompt is the message body. With `script`, the
+script's redacted stdout, stripped of leading and trailing whitespace, is the literal
+body wrapped in the automated-event frame; it is delivered verbatim — its own JSON
+spelling, key order and internal whitespace preserved — and is not reconstructed from
+the transformed payload. Empty stdout, `[SILENT]`, an ignore flag, a nonzero exit, or
+stdout that parses as JSON but is not an object (an array or a scalar) suppresses
+delivery. The framed message is redacted and rejected if it exceeds the producer size
+limit.
+
+Retries with the same delivery header ID use the same canonical delivery ID, so
+the authority admits at most one turn for that ID. Header priority is
+`X-GitHub-Delivery`, `X-Gitlab-Event-UUID`, `svix-id`, then `webhook-id` (with
+`X-Request-ID` as a fallback). If none is supplied, each request gets a fresh ID;
+send a stable provider delivery header for retry deduplication. Reusing an ID with
+a different message is rejected rather than creating another turn.
+
+This option is static route configuration only. Dynamic watch registration from a
+session ([#161120 part 2](https://github.com/NousResearch/hermes-agent/issues/161120))
+is future work.
 
 ### Replying to a delivery {#replying-to-a-delivery}
 
