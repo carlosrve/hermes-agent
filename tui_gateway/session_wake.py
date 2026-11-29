@@ -110,12 +110,19 @@ def _admitted_prefix_end(
 
     Probing the whole range's prefixes is what survives a crash between admission and the
     cursor CAS: the range an earlier tick admitted is still a prefix of the unseen events,
-    so its receipt names exactly how far to advance before serving the new suffix.
+    so its evidence names exactly how far to advance before serving the new suffix.
     """
     folder = _wake_receipt_dir(home)
-    for k in range(int(last_event_id), int(first_event_id) - 1, -1):
+    last = int(last_event_id)
+    for k in range(last, int(first_event_id) - 1, -1):
         key = kanban_wake_id(board, task_id, platform, chat_id, thread_id, first_event_id, k)
         if (folder / f"{key}.json").is_file():
+            return k
+        # A prefix can be durable in the mailbox without this watcher's receipt: the RPC answer
+        # was lost after the authority committed, or the process died before the receipt write.
+        # For a strict prefix that is proof enough (D-SW-11.1). ``k == last`` is re-sent instead,
+        # so the mailbox answers ``duplicate`` and the frozen replay contract (D-SW-10) holds.
+        if k < last and _already_admitted(home, key):
             return k
     return None
 
