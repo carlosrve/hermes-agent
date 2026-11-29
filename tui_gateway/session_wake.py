@@ -187,21 +187,24 @@ def _write_wake_receipt(
 def kanban_wake_tick(
     *,
     profile_home: Path,
-    loaded_session_ids: Collection[str] = (),
+    loaded_session_ids: Collection[str] | Callable[[], Collection[str]] = (),
     boards: Iterable[str] | None = None,
     deliver: Callable[..., Any] | None = None,
 ) -> list[WakeResult]:
     """Serve every cold ``tui`` subscription with unseen events, once (SW-16).
 
     ``loaded_session_ids`` are skipped outright: a live session is the per-session
-    poller's. A subscription whose ``chat_id`` has no row in *this* profile's
-    ``state.db`` belongs to another authority and is reported ``ignored_foreign``
-    without being delivered, advanced or removed (SW-10, D-SW-1).
+    poller's. A callable is a live view, re-evaluated at the admission boundary, so a
+    session that becomes live during this scan is still left to its poller. A subscription
+    whose ``chat_id`` has no row in *this* profile's ``state.db`` belongs to another
+    authority and is reported ``ignored_foreign`` without being delivered, advanced or
+    removed (SW-10, D-SW-1).
     """
     home = Path(profile_home)
-    # Keep the caller's live collection: it may gain a session while this tick scans, and the
-    # admission boundary rechecks it (SW-10).
-    loaded = loaded_session_ids
+    # Keep the caller's live view: it may gain a session while this tick scans, and the
+    # admission boundary rechecks it (SW-10). Production passes the registry reader itself
+    # (D-SW-11.3), never a per-tick snapshot.
+    loaded = _loaded_view(loaded_session_ids)
     deliver = deliver or _default_deliver()
     results: list[WakeResult] = []
     with _own_store(home) as store:
@@ -223,9 +226,11 @@ def start_kanban_wake_loop(
     def _loop() -> None:
         while not stop.wait(interval):
             try:
+                # The reader itself goes down: the tick evaluates it at the admission
+                # boundary, so a session loaded mid-scan is not woken (D-SW-11.3).
                 kanban_wake_tick(
                     profile_home=profile_home,
-                    loaded_session_ids=loaded_session_ids(),
+                    loaded_session_ids=loaded_session_ids,
                 )
             except Exception:  # the process-level loop must never die on one bad tick
                 logger.exception("kanban wake tick failed")
@@ -304,6 +309,13 @@ def _session_exists(store, chat_id: str) -> bool:
         return False
 
 
+def _loaded_view(
+    loaded: Collection[str] | Callable[[], Collection[str]],
+) -> Callable[[], Collection[str]]:
+    """A reader for the loaded-session set: production's callable, or a fixed collection."""
+    return loaded if callable(loaded) else lambda: loaded
+
+
 def _is_loaded(loaded: Collection[str], chat_id: str) -> bool:
     return any(str(session_id) == chat_id for session_id in loaded if session_id)
 
@@ -313,7 +325,7 @@ def _tick_board(
     *,
     home: Path,
     store,
-    loaded: Collection[str],
+    loaded: Callable[[], Collection[str]],
     deliver: Callable[..., Any],
 ) -> list[WakeResult]:
     from hermes_cli import kanban_db_connect as kbc
@@ -359,14 +371,14 @@ def _tick_sub(
     slug: str,
     home: Path,
     store,
-    loaded: Collection[str],
+    loaded: Callable[[], Collection[str]],
     deliver: Callable[..., Any],
 ) -> WakeResult | None:
     from hermes_cli.gateway_client import GatewayRPCError
     from persistence.core.errors import AuthorityRefusal
 
     chat_id = str(sub.get("chat_id") or "")
-    if not chat_id or _is_loaded(loaded, chat_id):
+    if not chat_id or _is_loaded(loaded(), chat_id):
         return None
     old_cursor, events = _unseen(conn, sub)
     if not events:
@@ -375,8 +387,9 @@ def _tick_sub(
     platform = str(sub.get("platform") or "")
     thread_id = str(sub.get("thread_id") or "") or None
     # The session may have been loaded by the per-session poller while this scan ran: recheck
-    # at the admission boundary so the tick never wakes a session that became live (SW-10).
-    if _is_loaded(loaded, chat_id):
+    # the live view at the admission boundary so the tick never wakes a session that became
+    # live (SW-10). A snapshot here would never see it (D-SW-11.3).
+    if _is_loaded(loaded(), chat_id):
         logger.debug(
             "kanban wake: session=%s loaded during the scan; left to its poller", chat_id
         )
