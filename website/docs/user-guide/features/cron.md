@@ -690,6 +690,7 @@ When scheduling jobs, you specify where the output goes:
 | `"qqbot"` | QQ Bot (Tencent QQ) | |
 | `"bot-chat"` | This profile's canonical Bot Chat — the bot reads the output and responds | Machine-local |
 | `"bot-chat:research"` | Another local profile's Bot Chat | Validated at create time |
+| `"session:<id>"` | One existing Desktop/TUI session in this profile | Cross-profile targets refused |
 | `"all"` | Fan out to every connected home channel | Resolved at fire time |
 | `"telegram,discord"` | Fan out to a specific set of channels | Comma-separated list |
 | `"origin,all"` | Deliver to the origin **plus** every other connected channel | Combine any tokens |
@@ -729,6 +730,36 @@ error. A delivery failure does not count toward the job's `failure_streak`
 - If the canonical chat is open in a mailbox-capable Desktop/TUI backend, delivery is **durably queued immediately**, whether the bot is idle or busy. Only that live owner runs the incoming turn; cron does not start a competing CLI writer. A profile that has no Bot Chat yet gets one created on first delivery. If the target profile's gateway is not running, the run is recorded `delivery_failed` with the reason (the output stays in `hermes cron runs`; it is not redelivered automatically) and cron never starts its own Bot Chat turn.
 - **Queued is not completed.** Cron records receipt IDs and `queued`/`claimed` statuses in `last_delivery_queued`, with delivery outcome `queued` (neither delivered nor failed). A successful job shows `delivery_queued`; genuine errors on other targets still take precedence as delivery failures. The bot may complete later. The durable receipt in the target profile's `runtime/bot_live_delivery/<receipt-id>.json` is authoritative for the turn itself. For an agent job the send rides the gateway delivery queue, and once the gateway has handed it to the bot the run settles to `ok` (accepted, not answered) while `last_delivery_queued` keeps the receipt; a refused hand-off settles to `delivery_failed`. Script-only (`no_agent`) Bot Chat deliveries stay `delivery_queued`: cron never rewrites that history when the bot's turn later completes.
 - Rechecking the same execution inspects its existing receipt, even if the owner has disappeared. It never falls back to another writer after acceptance. `failed`, `cancelled`, or `ambiguous` receipts are not automatically replayed; inspect the chat and receipt before intentionally starting new work. Each new cron execution has a distinct delivery ID.
+
+### Session delivery (`session:<id>`)
+
+`session:<id>` wakes one existing Desktop/TUI session belonging to the job's profile,
+even without a connected viewer. It uses the same durable authority as Bot Chat,
+not a second agent runner. The output is framed as an automated cron event, not a
+human message; failure notices use the `diagnostic` category so the reply stays muted.
+Each delivery costs an agent turn. Session targets compose with other targets but
+are never included in `all`.
+
+Local `deliver: origin` remains a note, not an agent turn; use an explicit
+`session:<id>` target to wake the session. Messaging origins keep their
+channel/thread routing. Existing jobs with no saved origin retain the
+home-channel fallback. Explicit session targets are checked before creation:
+the id must exist in this profile's session store; cross-profile targets are refused.
+The authority checks authorization again at runtime.
+
+The run status records admission receipts: `last_delivery_queued` holds the
+delivery id and `queued`/`claimed` state, not proof of a completed answer. The
+authority's durable receipt is authoritative. Each execution and destination has
+a deterministic delivery id. Retrying that id deduplicates the turn and returns
+its existing receipt; reusing it with a different payload is rejected. If the
+delivery never reaches the authority at all — the authority is not running, or
+not reachable — cron parks the output under the same id and destination, and a
+later tick hands it over. When the authority is reachable but cannot take the
+turn right now (queue full, a runtime that is draining or retiring, a busy
+session, storage unavailable), cron records that target as unverified
+(`last_delivery_unverified`) instead of parking it. A known final refusal
+becomes a failed receipt, never deferred, re-sent or turned into a new delivery;
+inspect failed, cancelled, or ambiguous receipts before starting new work.
 
 ### Routing intent (`all`)
 
