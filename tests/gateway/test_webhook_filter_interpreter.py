@@ -51,3 +51,38 @@ def test_silent_nonzero_exit_is_logged_as_warning(tmp_path, monkeypatch, caplog)
     assert accepted is False
     silent = [r for r in caplog.records if "script ignored webhook path=filter.sh" in r.getMessage()]
     assert silent and silent[0].levelno == logging.WARNING
+
+
+@pytest.fixture
+def literal_json_script(monkeypatch, tmp_path):
+    monkeypatch.setenv("HERMES_HOME", str(tmp_path))
+    scripts = tmp_path / "scripts"
+    scripts.mkdir()
+    script = scripts / "literal.py"
+    stdout = '{\n  "script_output" : "not the whole message", "z": 2,\n  "a": 1\n}'
+    script.write_text(f"print({stdout!r})\n", encoding="utf-8")
+    return script, stdout
+
+
+def test_sw33_dsw14_control_legacy_runner_keeps_two_values(literal_json_script):
+    script, _ = literal_json_script
+    keep, payload = WebhookRouteProcessor().run_route_script(str(script), {"original": True})
+    assert keep is True
+    assert payload == {"script_output": "not the whole message", "z": 2, "a": 1}
+
+
+def test_sw33_dsw14_detailed_runner_preserves_stdout(literal_json_script):
+    script, stdout = literal_json_script
+    processor = WebhookRouteProcessor()
+    detailed = getattr(processor, "run_route_script_detailed", None)
+    assert callable(detailed), "D-SW-14 requires a detailed result without rerunning the script"
+
+    result = detailed(str(script), {"original": True})
+
+    from gateway.platforms.webhook_filters import RouteScriptResult
+
+    assert isinstance(result, RouteScriptResult)
+    assert result == (True, {"script_output": "not the whole message", "z": 2, "a": 1}, stdout)
+    assert result.keep is True
+    assert result.payload == {"script_output": "not the whole message", "z": 2, "a": 1}
+    assert result.stdout == stdout
