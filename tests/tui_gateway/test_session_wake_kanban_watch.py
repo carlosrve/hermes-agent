@@ -258,7 +258,7 @@ def test_sw13_s5_owned_scan_then_final_refusal_removes_subscription(
         assert subs(board, task)[0]["last_event_id"] == before
         # The target was present at scan. Model the deletion/refusal at the admission boundary.
         if reason == "not_found":
-            local.db.sessions.delete(session_id)
+            local.db.sessions.delete(session_id, media_root=str(local.home / "media"))
         raise AuthorityRefusal(reason)
 
     result = tick(profile_home=local.home, boards=[board], deliver=deliver)
