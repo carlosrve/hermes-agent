@@ -323,6 +323,7 @@ def _producer_card(event: Any) -> dict:
         card = {"display_text": text}
         if metadata.get("display_kind") == "session_wake":
             card.update(metadata.get("display_metadata") or {})
+            card["notification_category"] = metadata.get("notification_category", "result")
         return card
     return {}
 

@@ -932,7 +932,6 @@ async def _deliver(connection, params):
         text, presentation = _wake_presentation(params, key, message)
         from tools.bot_relay import delivery_turn_author
         author = delivery_turn_author('session-wake', params['source'])
-        category = 'diagnostic'
     else:
         text = message
     identity = (message, author, category)
@@ -1057,6 +1056,10 @@ async def _admit(authority, actor, home, root, key, message, ref, live, entry, a
                                          'gateway_session_id': entry.session_id})
     event.metadata.update(notification)
     event.metadata.update(wake or {})
+    if wake:
+        # The producer's validated category rides the wake for BOTH values, so the turn and its
+        # persisted row keep it; the generic automation snapshot omits the 'result' default.
+        event.metadata['notification_category'] = notification_category
     if author is not None:
         event.metadata['turn_author'] = dict(author)
     # Pin the physical target before committing. A process death in this
@@ -1066,6 +1069,7 @@ async def _admit(authority, actor, home, root, key, message, ref, live, entry, a
     record.update(notification)
     if wake:
         record.update(wake_source=wake_source, wake_target=wake_target)
+        record['notification_category'] = notification_category
     if 'session:operator' in actor.capabilities:
         record['operator'] = True  # admitted on operator access: its one retry keeps it (``_maybe_retry``)
     if author is not None:

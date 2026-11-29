@@ -662,6 +662,10 @@ def snapshot_local_automation(authority, adapter, event, identity, entry):
     descriptor.update(automation_notification_metadata(event.metadata))
     descriptor.update(automation_display_metadata(event.metadata))
     descriptor.update(_tick_metadata(event.metadata))
+    if descriptor.get('display_kind') == 'session_wake':
+        # A wake's own category (result or diagnostic) is part of its identity: the generic
+        # helper omits the 'result' default, and the restored turn must keep what it was told.
+        descriptor['notification_category'] = event.metadata.get('notification_category', 'result')
     if 'completion_wakes_parent' in event.metadata:
         # A failed async delegation: the parent must act on it, so it runs as a turn even when no viewer
         # is attached (gateway/session_completion_notes.py). Only ``True`` is stored, so an older
@@ -717,6 +721,8 @@ def restore_local_automation(authority, ref, row):
             'gateway_session_id': entry.session_id})
     event.metadata.update(automation_notification_metadata(descriptor))
     event.metadata.update(automation_display_metadata(descriptor))
+    if descriptor.get('display_kind') == 'session_wake':
+        event.metadata['notification_category'] = descriptor.get('notification_category', 'result')
     if descriptor.get('turn_author') is not None:
         event.metadata['turn_author'] = deepcopy(descriptor['turn_author'])
     if descriptor.get('heartbeat'):
