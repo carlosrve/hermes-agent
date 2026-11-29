@@ -152,3 +152,10 @@ Hay unitarias por contrato más una de punta a punta por flujo, todas en `script
 - **D-SW-3** (§5): los controles de regresión se reportan como verdes esperados, separados del total RED.
 - **D-SW-4** (RED segundo bloqueo): SW-16 fija el punto de entrada `kanban_wake_tick` y su resultado `WakeResult`. Entorno: las tarjetas corren `scripts/run_tests.sh` con `HERMES_PYTHON` fijo (ver §5) para no regenerar el entorno.
 - **D-SW-5** (paralelismo): RED de PR2 y RED de PR3 se congelan ya, contra SW-25 y SW-36, en sus propios worktrees desde la base `d6ed9a267f` (fakean `deliver_to_session`). Sus GREEN esperan al INTEGRATE de PR1 y rebasan la rama RED sobre `feat/session-wake-ingress`.
+- **D-SW-6** (GREEN-1, bloqueo de alcance): SW-1/SW-7 requieren cambios nativos de esquema. Se autorizan solo para PR1:
+  - `tui_gateway/contracts/canonical_projections.py`: `source` opcional en `CanonicalBotDeliverParams`.
+  - Los artefactos generados, regenerados únicamente con `scripts/gen_gateway_contracts.py` (nunca a mano; `tests/tui_gateway/contracts/test_generated.py` debe pasar).
+  - `gateway/response_filters.py`: `session_wake` entra en `PRODUCER_NOTICE_DISPLAY_KINDS` (es un aviso de máquina como `process_complete`, no una burbuja de usuario), y la proyección persistida conserva `display_metadata`.
+  - `gateway/session_automation.py`: validación, `_AUTOMATION_METADATA` y `snapshot_local_automation` aceptan y persisten `display_metadata = {source, origin_id}`, solo para `display_kind=session_wake`.
+  - `gateway/session_controls.py`: solo si la validación de parámetros canónicos lo exige.
+  - No se crea una ruta de ejecución paralela.
