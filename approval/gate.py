@@ -1700,6 +1700,8 @@ def _run_approval_gate(
             "unattended": unattended_deny_message,
         }
         contexts, denial = _unattended_scan()
+        # The guardian never decides these (attended smart mode asks a person too): it would only see a label.
+        denial = denial or next((ctx for ctx in contexts if ctx.mode() == "smart"), None)
         if denial is not None:
             message = deny_messages[denial.name]
             if not message and denial.name == "unattended":
@@ -1710,13 +1712,6 @@ def _run_approval_gate(
             elif not message:
                 message = denial.block_message(subject, noun=noun, advice=advice)
             return _blocked(**policy_denial(message), pattern_key=pattern_key, description=description)
-        for ctx in contexts:
-            if ctx.mode() == "smart":
-                smart_result = _unattended_smart(_ACTION_GATE, display_target, description, pattern_key,
-                                                 pattern_keys or [pattern_key])
-                if smart_result is None:
-                    return _approved()
-                return _blocked(smart_result["message"], pattern_key=pattern_key, description=description)
         if any(ctx.name == "single_query" for ctx in contexts):
             # Keeps the single-query log line; the fail-closed branch below fires only
             # when no unattended context is active, and any deny already returned above.
