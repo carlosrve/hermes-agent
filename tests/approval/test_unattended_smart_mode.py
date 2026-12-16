@@ -120,9 +120,9 @@ def test_execute_code(ctx, verdict, approved, monkeypatch):
 
 
 @pytest.mark.parametrize("ctx", CONTEXTS)
-@pytest.mark.parametrize("verdict,approved", [("approve", True), ("escalate", False), ("deny", False)])
-def test_action_gate(ctx, verdict, approved, monkeypatch):
-    with _enter(ctx, monkeypatch), patch.object(gate, "_smart_verdict", return_value=verdict):
-        result = gate._run_approval_gate(pattern_key="x:1", description="d", display_target="<t>",
-                                         subject="s", autoapprove_log_prefix="t")
-    assert result["approved"] is approved
+def test_human_only_actions_never_reach_the_guardian(ctx, monkeypatch):
+    """Plugin escalations and gated writes show the guardian only a label, so smart blocks them like deny."""
+    with _enter(ctx, monkeypatch), patch.object(gate, "_smart_verdict", return_value="approve") as v:
+        result = gate.request_tool_approval("send_payment", "payments need a person", rule_key="pay")
+    assert result["approved"] is False
+    v.assert_not_called()
