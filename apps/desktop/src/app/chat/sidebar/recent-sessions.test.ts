@@ -54,6 +54,7 @@ describe('portalRecentRows', () => {
   const base = {
     activeConnection: 'lan',
     activeProfile: 'default',
+    allAgents: false,
     agents: [lana, local],
     enabled: true,
     filtering: false,
@@ -84,5 +85,26 @@ describe('portalRecentRows', () => {
 
   it('hands the rows to the sidebar sort', () => {
     expect(portalRecentRows({ ...base, sort: rows => [...rows].reverse() })).toEqual([b, a])
+  })
+
+  it("lists every agent's chats when asked for all agents", () => {
+    const c = row('c')
+
+    const sessionsByAgent = new Map([
+      [agentKey(lana), [a]],
+      [agentKey(local), [c]]
+    ])
+
+    expect(portalRecentRows({ ...base, allAgents: true, sessionsByAgent })).toEqual([a, c])
+    // No agent has to be selected, and Pinned still owns its chats.
+    expect(
+      portalRecentRows({
+        ...base,
+        activeProfile: 'nobody',
+        allAgents: true,
+        pinnedIds: new Set([sessionRowKey(a)]),
+        sessionsByAgent
+      })
+    ).toEqual([c])
   })
 })

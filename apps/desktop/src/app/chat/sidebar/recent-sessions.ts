@@ -25,6 +25,8 @@ interface PortalRecentInput {
   activeConnection: null | string | undefined
   activeProfile: null | string | undefined
   agents: readonly SimplifiedAgent[]
+  /** Every agent's chats rather than the selected one's. */
+  allAgents: boolean
   /** Off in Settings. */
   enabled: boolean
   /** A search or a status filter is showing: nothing to list. */
@@ -45,5 +47,9 @@ export function portalRecentRows(input: PortalRecentInput): SessionInfo[] {
 
   const { activeConnection, activeProfile, agents, owner, pinnedIds, sessionsByAgent } = input
 
-  return input.sort(selectedAgentRecents(agents, sessionsByAgent, activeConnection ?? owner, activeProfile, pinnedIds))
+  const rows = input.allAgents
+    ? [...sessionsByAgent.values()].flat().filter(row => !pinnedIds.has(sessionRowKey(row)))
+    : selectedAgentRecents(agents, sessionsByAgent, activeConnection ?? owner, activeProfile, pinnedIds)
+
+  return input.sort(rows)
 }

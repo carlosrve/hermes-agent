@@ -83,7 +83,14 @@ export const $portalRecentSectionEnabled = persistentAtom(
   Codecs.bool
 )
 
-/** Redesign-only Recent section disclosure (the selected agent's unpinned chats). */
+/** Redesign-only: whether Recent spans every agent instead of the selected one. Off by default. */
+export const $portalRecentAllAgents = persistentAtom(
+  'hermes.desktop.portalSidebar.recentAllAgents.global.v1',
+  false,
+  Codecs.bool
+)
+
+/** Redesign-only Recent section disclosure. */
 export const $portalRecentSectionOpen = persistentAtom(
   'hermes.desktop.portalSidebar.recentOpen.global.v1',
   true,

@@ -17,7 +17,7 @@ import { Check, Download, Loader2, Palette, Trash2 } from '@/lib/icons'
 import { selectableCardClass } from '@/lib/selectable-card'
 import { normalize } from '@/lib/text'
 import { cn } from '@/lib/utils'
-import { $portalRecentSectionEnabled } from '@/store/agent-sidebar-preferences'
+import { $portalRecentAllAgents, $portalRecentSectionEnabled } from '@/store/agent-sidebar-preferences'
 import { $backdrop, setBackdrop } from '@/store/backdrop'
 import { $chatTextScale, CHAT_TEXT_SCALE_PRESETS, setChatTextScale } from '@/store/chat-text-scale'
 import { $composerAutopredict, setComposerAutopredict } from '@/store/composer-autopredict'
@@ -757,23 +757,38 @@ function ReadingWidthRow() {
   )
 }
 
-/** The sidebar's Recent section (store/agent-sidebar-preferences.ts): the selected agent's unpinned chats. */
+/** The sidebar's Recent section and its scope (store/agent-sidebar-preferences.ts). */
 function RecentChatsRow() {
   const { locale } = useI18n()
   const [title, description] = appearanceAdvancedCopy(locale).recentChats
+  const [allTitle, allDescription] = appearanceAdvancedCopy(locale).recentAllAgents
   const enabled = useStore($portalRecentSectionEnabled)
+  const allAgents = useStore($portalRecentAllAgents)
 
   return (
-    <ToggleRow
-      checked={enabled}
-      description={description}
-      id={settingElementId(ids.recentChats)}
-      label={title}
-      onChange={checked => {
-        triggerHaptic('selection')
-        $portalRecentSectionEnabled.set(checked)
-      }}
-    />
+    <>
+      <ToggleRow
+        checked={enabled}
+        description={description}
+        id={settingElementId(ids.recentChats)}
+        label={title}
+        onChange={checked => {
+          triggerHaptic('selection')
+          $portalRecentSectionEnabled.set(checked)
+        }}
+      />
+      {enabled && (
+        <ToggleRow
+          checked={allAgents}
+          description={allDescription}
+          label={allTitle}
+          onChange={checked => {
+            triggerHaptic('selection')
+            $portalRecentAllAgents.set(checked)
+          }}
+        />
+      )}
+    </>
   )
 }
 

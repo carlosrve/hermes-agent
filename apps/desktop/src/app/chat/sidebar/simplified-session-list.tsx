@@ -264,6 +264,8 @@ interface SimplifiedSessionListProps {
   agentLabel?: (row: SessionInfo) => null | string
   /** With `showAgent`: false leaves only the age, giving the title the rest of the row. */
   agentDetails?: boolean
+  /** Which surface an open from this list is counted against, when `showAgent` would mislead. */
+  openSurface?: ListSurface
   sessions: SessionInfo[]
   activeSessionId: string | null
   pinnedIds: ReadonlySet<string>
@@ -1173,7 +1175,8 @@ export function SimplifiedSessionList({
   )
   const foldStatusOf = new Map(sessions.map((row, index) => [row.id, foldStatus[index]]))
   const now = useMinuteClock(true)
-  const surface: ListSurface = props.searching ? 'search' : props.showAgent ? 'pinned' : 'agent'
+  // `showAgent` marks Pinned, unless a list that also spans agents (Recent) names its own surface.
+  const surface: ListSurface = props.searching ? 'search' : (props.openSurface ?? (props.showAgent ? 'pinned' : 'agent'))
   const isPinned = (row: SessionInfo) => props.pinnedIds.has(sessionRowKey(row))
   const [expandedBranchParents, setExpandedBranchParents] = useState<Record<string, boolean>>({})
 

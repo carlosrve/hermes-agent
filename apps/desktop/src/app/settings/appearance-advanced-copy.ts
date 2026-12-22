@@ -20,6 +20,7 @@ export interface AppearanceAdvancedCopy {
   readingWidth: Row
   timeline: Row
   recentChats: Row
+  recentAllAgents: Row
   pricing: Row
   welcome: Row
 }
@@ -41,6 +42,7 @@ const COPY: Record<BundledLocale, AppearanceAdvancedCopy> = {
     readingWidth: ['Reading width', 'How wide chat messages and the composer stretch on large monitors.'],
     timeline: ['Thread timeline', 'Navigation bars along the right edge of a conversation.'],
     recentChats: ['Recent chats', 'Adds a Recent section to the sidebar with the selected agent’s unpinned chats.'],
+    recentAllAgents: ['All agents in Recent', 'Recent lists chats from every agent and machine, newest first.'],
     pricing: ['Model pricing', 'Show per-million-token prices in the model picker.'],
     welcome: ['Welcome screen', 'Wordmark and prompt on an empty chat.']
   },
@@ -72,6 +74,7 @@ const COPY: Record<BundledLocale, AppearanceAdvancedCopy> = {
     readingWidth: ['Largeur de lecture', 'Largeur maximale des messages et de la zone de saisie sur grand écran.'],
     timeline: ['Chronologie du fil', 'Barres de navigation le long du bord droit d’une conversation.'],
     recentChats: ['Discussions récentes', 'Ajoute à la barre latérale une section Récentes avec les discussions non épinglées de l’agent sélectionné.'],
+    recentAllAgents: ['Tous les agents dans Récentes', 'Récentes liste les discussions de tous les agents et machines, les plus récentes d’abord.'],
     pricing: ['Tarifs des modèles', 'Affiche les prix par million de jetons dans le sélecteur de modèle.'],
     welcome: ['Écran d’accueil', 'Logo et invite sur une discussion vide.']
   },
@@ -97,6 +100,7 @@ const COPY: Record<BundledLocale, AppearanceAdvancedCopy> = {
     readingWidth: ['Lesebreite', 'Wie breit Nachrichten und Eingabefeld auf großen Monitoren werden.'],
     timeline: ['Verlaufsleiste', 'Navigationsbalken am rechten Rand einer Unterhaltung.'],
     recentChats: ['Letzte Chats', 'Fügt der Seitenleiste einen Abschnitt „Zuletzt“ mit den nicht angepinnten Chats des gewählten Agenten hinzu.'],
+    recentAllAgents: ['Alle Agenten in „Zuletzt“', '„Zuletzt“ zeigt die Chats aller Agenten und Rechner, neueste zuerst.'],
     pricing: ['Modellpreise', 'Preise pro Million Token in der Modellauswahl anzeigen.'],
     welcome: ['Begrüßungsbildschirm', 'Wortmarke und Eingabe in einem leeren Chat.']
   },
@@ -125,6 +129,7 @@ const COPY: Record<BundledLocale, AppearanceAdvancedCopy> = {
     readingWidth: ['Ancho de lectura', 'Qué tanto se expanden los mensajes y el editor en monitores grandes.'],
     timeline: ['Línea de tiempo del hilo', 'Barras de navegación en el borde derecho de una conversación.'],
     recentChats: ['Chats recientes', 'Añade a la barra lateral una sección Recientes con los chats sin fijar del agente seleccionado.'],
+    recentAllAgents: ['Todos los agentes en Recientes', 'Recientes muestra los chats de todos los agentes y equipos, del más nuevo al más antiguo.'],
     pricing: ['Precios de modelos', 'Muestra precios por millón de tokens en el selector de modelo.'],
     welcome: ['Pantalla de bienvenida', 'Logotipo e indicación en un chat vacío.']
   },
@@ -144,6 +149,7 @@ const COPY: Record<BundledLocale, AppearanceAdvancedCopy> = {
     readingWidth: ['表示幅', '広い画面でチャット本文と入力欄をどこまで広げるか。'],
     timeline: ['スレッドのタイムライン', '会話の右端に表示されるナビゲーションバーです。'],
     recentChats: ['最近のチャット', '選択中のエージェントのピン留めされていないチャットを「最近」としてサイドバーに表示します。'],
+    recentAllAgents: ['「最近」にすべてのエージェントを表示', 'すべてのエージェントとマシンのチャットを新しい順に表示します。'],
     pricing: ['モデルの料金', 'モデル選択に100万トークンあたりの料金を表示します。'],
     welcome: ['ようこそ画面', '空のチャットに表示するロゴと入力の案内です。']
   },
@@ -163,6 +169,7 @@ const COPY: Record<BundledLocale, AppearanceAdvancedCopy> = {
     readingWidth: ['阅读宽度', '在大屏幕上对话消息与输入框可展开的宽度。'],
     timeline: ['对话时间线', '对话右侧边缘的导航条。'],
     recentChats: ['最近对话', '在侧边栏中显示所选智能体未置顶的对话。'],
+    recentAllAgents: ['“最近”包含所有智能体', '按时间从新到旧列出所有智能体和设备的对话。'],
     pricing: ['模型价格', '在模型选择器中显示每百万 token 的价格。'],
     welcome: ['欢迎界面', '空白对话中的标志和提示。']
   },
@@ -182,6 +189,7 @@ const COPY: Record<BundledLocale, AppearanceAdvancedCopy> = {
     readingWidth: ['閱讀寬度', '在大螢幕上對話訊息與輸入框可展開的寬度。'],
     timeline: ['對話時間軸', '對話右側邊緣的導覽列。'],
     recentChats: ['最近對話', '在側邊欄中顯示所選智慧體未置頂的對話。'],
+    recentAllAgents: ['「最近」包含所有智慧體', '依時間由新到舊列出所有智慧體和裝置的對話。'],
     pricing: ['模型價格', '在模型選擇器中顯示每百萬 token 的價格。'],
     welcome: ['歡迎畫面', '空白對話中的標誌與提示。']
   },
@@ -201,6 +209,7 @@ const COPY: Record<BundledLocale, AppearanceAdvancedCopy> = {
     readingWidth: ['Ширина чтения', 'Насколько широко раскрываются сообщения и поле ввода на больших экранах.'],
     timeline: ['Шкала беседы', 'Панели навигации у правого края беседы.'],
     recentChats: ['Недавние чаты', 'Добавляет в боковую панель раздел «Недавние» с незакреплёнными чатами выбранного агента.'],
+    recentAllAgents: ['Все агенты в «Недавних»', '«Недавние» показывает чаты всех агентов и устройств, сначала новые.'],
     pricing: ['Цены моделей', 'Показывать цены за миллион токенов в выборе модели.'],
     welcome: ['Экран приветствия', 'Логотип и подсказка в пустом чате.']
   },
@@ -220,6 +229,7 @@ const COPY: Record<BundledLocale, AppearanceAdvancedCopy> = {
     readingWidth: ['عرض القراءة', 'مدى اتساع رسائل المحادثة ومربع الإدخال على الشاشات الكبيرة.'],
     timeline: ['الخط الزمني للمحادثة', 'أشرطة التنقل على الحافة اليمنى للمحادثة.'],
     recentChats: ['المحادثات الأخيرة', 'يضيف إلى الشريط الجانبي قسم «الأخيرة» يعرض المحادثات غير المثبتة للوكيل المحدد.'],
+    recentAllAgents: ['كل الوكلاء في «الأخيرة»', 'تعرض «الأخيرة» محادثات جميع الوكلاء والأجهزة، الأحدث أولاً.'],
     pricing: ['أسعار النماذج', 'يعرض الأسعار لكل مليون رمز في منتقي النموذج.'],
     welcome: ['شاشة الترحيب', 'الشعار والتلميح في محادثة فارغة.']
   }

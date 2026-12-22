@@ -23,6 +23,8 @@ import {
   $hiddenSidebarAgents,
   $hiddenSidebarAgentsExpanded,
   $portalPinnedSectionOpen,
+  $portalRecentAllAgents,
+  $portalRecentSectionEnabled,
   $sidebarAgentExpanded,
   $sidebarAgentScroll,
   agentSidebarKey,
@@ -195,6 +197,8 @@ describe('Portal sidebar', () => {
     $sidebarRecentsOpen.set(true)
     $sidebarShowArchived.set(false)
     $archivedSessions.set([])
+    $portalRecentSectionEnabled.set(false)
+    $portalRecentAllAgents.set(false)
     $portalPinnedSectionOpen.set(true)
     navigate.mockClear()
     resume.mockClear()
@@ -1958,5 +1962,25 @@ describe('Portal sidebar', () => {
       view?.unmount()
       $freshDraftReady.set(false)
     }
+  })
+
+  it("lists every agent's chats in Recent, newest first, and opens another agent's chat", () => {
+    $sessions.set([
+      makeSessionInfo({ id: 'older', last_active: 100, profile: 'default', title: 'Older chat' }),
+      makeSessionInfo({ id: 'newer', last_active: 200, profile: 'research', title: 'Newer chat' })
+    ])
+    $portalRecentSectionEnabled.set(true)
+    $portalRecentAllAgents.set(true)
+    mount()
+
+    const recent = within(screen.getByRole('region', { name: 'Recent' }))
+    const titles = recent.getAllByText(/ chat$/).map(node => node.textContent)
+
+    expect(titles).toEqual(['Newer chat', 'Older chat'])
+    // Each row names its agent beside the age.
+    expect(screen.getByRole('region', { name: 'Recent' }).textContent).toContain('research·')
+
+    fireEvent.click(recent.getByText('Newer chat'))
+    expect(resume).toHaveBeenCalledWith('newer', expect.objectContaining({ profile: 'research' }))
   })
 })

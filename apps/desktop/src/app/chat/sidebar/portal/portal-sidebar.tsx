@@ -20,6 +20,7 @@ import { forkParentId } from '@/lib/session-branch-tree'
 import { useStoreSelector } from '@/lib/use-session-slice'
 import {
   $portalAgentChatOrder,
+  $portalRecentAllAgents,
   $portalRecentSectionEnabled,
   agentSidebarKey,
   type AgentSidebarOwner,
@@ -514,6 +515,7 @@ export function PortalSidebar(props: ComponentProps<typeof ChatSidebar>) {
   const [layoutMetrics, setLayoutMetrics] = useState({ agentsViewportHeight: 0, screenChromePx: 0, sectionsHeight: 0 })
   const chatOrder = useStore($portalAgentChatOrder)
   const recentEnabled = useStore($portalRecentSectionEnabled)
+  const recentAllAgents = useStore($portalRecentAllAgents)
   const compactDensity = useStore($portalDensity) === 'compact'
   const pinnedAgentLabel = useMemo(() => sessionAgentLabeler(agents.agents, agents.owner), [agents])
   // Session-only stepped expansion (+10 per click) so one lookup never permanently blows up the sidebar.
@@ -731,6 +733,7 @@ export function PortalSidebar(props: ComponentProps<typeof ChatSidebar>) {
       activeConnection,
       activeProfile,
       agents: agents.agents,
+      allAgents: recentAllAgents,
       enabled: recentEnabled,
       // Like Pinned, Recent steps aside while a search or a status filter is showing.
       filtering: statusOrArchivedFiltering,
@@ -738,7 +741,7 @@ export function PortalSidebar(props: ComponentProps<typeof ChatSidebar>) {
       owner: agents.owner,
       pinnedIds: shared.pinnedIds,
       sessionsByAgent: agents.sessionsByAgent,
-      sort: rows => sortPortalSessions(rows, ordering, dotStates)
+      sort: rows => sortPortalSessions(rows, ordering, dotStates, undefined, turnActivity)
     })
 
     return (
@@ -774,7 +777,12 @@ export function PortalSidebar(props: ComponentProps<typeof ChatSidebar>) {
           ) : (
             !searching && !statusOrArchivedFiltering && <PortalPinnedShelf />
           )}
-          <SimplifiedRecentSessions {...shared} sessions={recent} />
+          <SimplifiedRecentSessions
+            {...shared}
+            // Across agents each row names its agent, and opens on the machine that owns it.
+            {...(recentAllAgents && { agentLabel: pinnedAgentLabel, onResumeSession: resumePinned, openSurface: 'agent', showAgent: true })}
+            sessions={recent}
+          />
           {groups && <PortalGroupChats matches={groups} />}
           <SimplifiedAgentList
             agents={agents}
