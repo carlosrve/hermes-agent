@@ -779,8 +779,7 @@ export function PortalSidebar(props: ComponentProps<typeof ChatSidebar>) {
           )}
           <SimplifiedRecentSessions
             {...shared}
-            // Across agents each row names its agent, and opens on the machine that owns it.
-            {...(recentAllAgents && { agentLabel: pinnedAgentLabel, onResumeSession: resumePinned, openSurface: 'agent', showAgent: true })}
+            acrossAgents={{ agentLabel: pinnedAgentLabel, onResumeSession: resumePinned }}
             sessions={recent}
           />
           {groups && <PortalGroupChats matches={groups} />}
