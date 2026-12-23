@@ -12,6 +12,7 @@ import { hostHas } from '@/lib/host-capabilities'
 import { Bell, Play } from '@/lib/icons'
 import { coarseElapsed } from '@/lib/time'
 import { cn } from '@/lib/utils'
+import { $boardNoticesInApp, setBoardNoticesInApp } from '@/store/board-notices'
 import {
   $browserNotificationPermission,
   askBrowserNotificationPermission,
@@ -158,6 +159,22 @@ function PhonePresenceRow() {
   )
 }
 
+function BoardNoticesRow() {
+  const { t } = useI18n()
+  const copy = t.settings.notifications
+  const checked = useStore($boardNoticesInApp)
+
+  return (
+    <ToggleRow
+      checked={checked}
+      description={copy.boardNoticesDesc}
+      id={settingElementId(SETTING_IDS.notifications.boardNotices)}
+      label={copy.boardNoticesTitle}
+      onChange={setBoardNoticesInApp}
+    />
+  )
+}
+
 function NotificationsAlertsCard({
   kindRows,
   prefs,
@@ -184,6 +201,7 @@ function NotificationsAlertsCard({
       {!redesign && hostHas('browserNotifications') && <BrowserPermissionRow />}
       {kindRows.map(renderKind)}
       {redesign && hostHas('browserNotifications') && <BrowserPermissionRow />}
+      <BoardNoticesRow />
     </SettingsCard>
   )
 }

@@ -72,5 +72,8 @@ export const jaNotifications = {
   completionSoundDesc: 'エージェントのターン終了時に再生されます。プリセットを選んでここで試聴できます。',
   completionSoundPreview: '試聴',
   completionSoundVolumeTitle: '完了サウンドの音量',
-  completionSoundVolumeDesc: 'ターン終了時に再生される完了サウンドの音量を調整します。'
+  completionSoundVolumeDesc: 'ターン終了時に再生される完了サウンドの音量を調整します。',
+  boardNoticesTitle: 'Kanban アプリ内トースト',
+  boardNoticesDesc:
+    'Kanban のカードが完了、ブロック、失敗したときに Hermes のウィンドウ内にトーストを表示します。オフにしてもボードと OS 通知は変わりません。'
 }

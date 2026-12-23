@@ -55,6 +55,16 @@ const TERMINAL_NOTIFY = new Map<string, { titleKey: string; toast: ToastKind }>(
   ['timed_out', { titleKey: 'notify.timedOutTitle', toast: 'warning' }]
 ])
 
+/** Read on every event, so a change in Settings applies at once. Only an explicit `false` turns the
+ *  toast off: a host without the setting (an older app) or a failed read keeps today's behaviour. */
+function inAppNoticesOn(): boolean {
+  try {
+    return host.settings.get('boardNotices.inApp') !== false
+  } catch {
+    return true
+  }
+}
+
 const seenEventIdByBoard = new Map<string, number>()
 const baselinePending = new Set<string>()
 
@@ -166,7 +176,8 @@ function notifyOne(kind: string, spec: { titleKey: string; toast: ToastKind }, e
   const message = body || taskId || title
   // A finished card raises no in-app toast: on a busy board they pile up over
   // the chat. It still reaches the OS notification below while the user is away.
-  if (kind !== 'completed') {
+  // Settings > Notifications > "Kanban in-app toasts" turns off the rest too.
+  if (kind !== 'completed' && inAppNoticesOn()) {
     host.notify({
       kind: spec.toast,
       title,

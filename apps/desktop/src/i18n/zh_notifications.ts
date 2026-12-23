@@ -70,5 +70,7 @@ export const zhNotifications = {
   completionSoundDesc: '智能体回合结束时播放。可在此选择预设并预览。',
   completionSoundPreview: '预览',
   completionSoundVolumeTitle: '完成提示音音量',
-  completionSoundVolumeDesc: '调整智能体回合结束时提示音的播放音量。'
+  completionSoundVolumeDesc: '调整智能体回合结束时提示音的播放音量。',
+  boardNoticesTitle: 'Kanban 应用内提示',
+  boardNoticesDesc: 'Kanban 卡片完成、被阻塞或失败时，在 Hermes 窗口内显示提示。关闭后，看板和系统通知保持不变。'
 }

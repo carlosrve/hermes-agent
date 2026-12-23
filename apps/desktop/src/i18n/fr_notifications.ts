@@ -74,5 +74,8 @@ export const frNotifications = {
   completionSoundDesc: "Se joue à la fin d'un tour d'agent. Choisissez un préréglage et prévisualisez-le ici.",
   completionSoundPreview: 'Aperçu',
   completionSoundVolumeTitle: 'Volume du son de fin',
-  completionSoundVolumeDesc: "Règle le volume du son joué à la fin d'un tour d'agent."
+  completionSoundVolumeDesc: "Règle le volume du son joué à la fin d'un tour d'agent.",
+  boardNoticesTitle: "Toasts Kanban dans l'application",
+  boardNoticesDesc:
+    "Affiche un toast dans la fenêtre Hermes quand une carte Kanban se termine, se bloque ou échoue. Désactivé laisse le tableau et les notifications du système inchangés."
 }

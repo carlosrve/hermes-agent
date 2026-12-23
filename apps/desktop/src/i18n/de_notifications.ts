@@ -74,5 +74,8 @@ export const deNotifications = {
     'Wird abgespielt, wenn ein Agent-Turn endet. Wählen Sie eine Vorlage aus und hören Sie sie hier an.',
   completionSoundPreview: 'Vorschau',
   completionSoundVolumeTitle: 'Lautstärke des Abschluss-Sounds',
-  completionSoundVolumeDesc: 'Steuert die Lautstärke des Abschluss-Sounds am Ende eines Agent-Turns.'
+  completionSoundVolumeDesc: 'Steuert die Lautstärke des Abschluss-Sounds am Ende eines Agent-Turns.',
+  boardNoticesTitle: 'Kanban-In-App-Toasts',
+  boardNoticesDesc:
+    'Zeigt im Hermes-Fenster einen Toast, wenn eine Kanban-Karte abgeschlossen, blockiert oder fehlgeschlagen ist. Aus lässt das Board und die Systembenachrichtigungen unverändert.'
 }

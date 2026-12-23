@@ -35,4 +35,6 @@ export interface NotificationSettingsTranslations {
   completionSoundPreview: string
   completionSoundVolumeTitle: string
   completionSoundVolumeDesc: string
+  boardNoticesTitle: string
+  boardNoticesDesc: string
 }

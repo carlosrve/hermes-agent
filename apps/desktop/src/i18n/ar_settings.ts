@@ -333,7 +333,10 @@ export const arSettings = {
       completionSoundDesc: 'يُشغّل عند انتهاء دور الوكيل. اختر إعدادا مسبقا وعاينه هنا.',
       completionSoundPreview: 'معاينة',
       completionSoundVolumeTitle: 'مستوى صوت الاكتمال',
-      completionSoundVolumeDesc: 'يضبط مستوى صوت تنبيه انتهاء دور الوكيل.'
+      completionSoundVolumeDesc: 'يضبط مستوى صوت تنبيه انتهاء دور الوكيل.',
+      boardNoticesTitle: 'إشعارات كانبان داخل التطبيق',
+      boardNoticesDesc:
+        'يعرض إشعارا داخل نافذة Hermes عند اكتمال بطاقة كانبان أو حظرها أو فشلها. عند الإيقاف تبقى اللوحة وإشعارات النظام كما هي.'
     },
     sections: {
       model: 'النموذج',

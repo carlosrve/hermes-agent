@@ -72,5 +72,8 @@ export const enNotifications = {
   completionSoundDesc: 'Plays when an agent turn finishes. Pick a preset and preview it here.',
   completionSoundPreview: 'Preview',
   completionSoundVolumeTitle: 'Completion sound volume',
-  completionSoundVolumeDesc: 'Adjusts how loud the turn-end completion sound plays.'
+  completionSoundVolumeDesc: 'Adjusts how loud the turn-end completion sound plays.',
+  boardNoticesTitle: 'Kanban in-app toasts',
+  boardNoticesDesc:
+    'Show a toast in the Hermes window for Kanban card events that stop or fail. Off leaves the board and OS notifications as they are.'
 }

@@ -73,5 +73,8 @@ export const ruNotifications = {
   completionSoundDesc: 'Воспроизводится, когда ход агента завершён. Выберите пресет и прослушайте здесь.',
   completionSoundPreview: 'Прослушать',
   completionSoundVolumeTitle: 'Громкость звука завершения',
-  completionSoundVolumeDesc: 'Регулирует громкость звука по завершении хода агента.'
+  completionSoundVolumeDesc: 'Регулирует громкость звука по завершении хода агента.',
+  boardNoticesTitle: 'Всплывающие уведомления Kanban внутри приложения',
+  boardNoticesDesc:
+    'Показывает всплывающее уведомление в окне Hermes, когда карточка Kanban завершена, заблокирована или завершилась ошибкой. Если выключено, доска и системные уведомления не меняются.'
 }
