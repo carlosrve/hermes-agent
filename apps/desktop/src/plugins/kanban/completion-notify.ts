@@ -12,7 +12,8 @@
  * (payload: reason — the routed-to-triage orchestration handoff).
  *
  * Two delivery doors, complementary by design:
- *  - `host.notify` — the in-app toast, covers the foreground case;
+ *  - `host.notify` — the in-app toast, covers the foreground case (every
+ *    terminal kind except 'completed');
  *  - `ctx.os.notify` (when bound) — the native OS notification, which the
  *    desktop shell fires only while the user is AWAY from Hermes. This is the
  *    door that covers "walked away and the worker hit a blocker".
@@ -163,16 +164,20 @@ function notifyOne(kind: string, spec: { titleKey: string; toast: ToastKind }, e
   const detail = [taskId, artifactText, rawErrorFor(kind, ev)].filter(Boolean).join(' · ')
   const title = t(spec.titleKey)
   const message = body || taskId || title
-  host.notify({
-    kind: spec.toast,
-    title,
-    message,
-    ...(detail ? { detail } : {}),
-    action: { label: t('notify.openKanban'), onClick: () => host.navigate('/kanban') }
-  })
+  // A finished card raises no in-app toast: on a busy board they pile up over
+  // the chat. It still reaches the OS notification below while the user is away.
+  if (kind !== 'completed') {
+    host.notify({
+      kind: spec.toast,
+      title,
+      message,
+      ...(detail ? { detail } : {}),
+      action: { label: t('notify.openKanban'), onClick: () => host.navigate('/kanban') }
+    })
+  }
 
   // Native OS notification — the desktop shell fires it only while the user
-  // is away from Hermes (the toast above covers the foreground case). Isolated:
+  // is away from Hermes (the toast above covers foreground failures). Isolated:
   // a missing/broken shell must not mark the toast as unfired.
   try {
     osDoor?.notify({ title, body: [message, detail].filter(Boolean).join('\n') })
