@@ -2038,7 +2038,13 @@ button.portal-section-title:hover {
   color: var(--portal-sidebar-chat-ink);
 }
 
-.portal-agent-sessions
+/* Recent lists chats as the agent cards do: read ones rest quiet, and the ones that are open, unread,
+   working or waiting on you take full ink. */
+.portal-sidebar [data-slot='recent-section'] .portal-session-row {
+  color: var(--portal-sidebar-chat-ink);
+}
+
+:is(.portal-agent-sessions, .portal-sidebar [data-slot='recent-section'])
   .portal-session-item:is(
     :hover,
     :has(:focus-visible),
@@ -2046,7 +2052,7 @@ button.portal-section-title:hover {
     :has(.portal-row-action[data-state='open'])
   )
   > .portal-session-row,
-.portal-agent-sessions
+:is(.portal-agent-sessions, .portal-sidebar [data-slot='recent-section'])
   .portal-session-row:is(
     [aria-current='page'],
     :has(
