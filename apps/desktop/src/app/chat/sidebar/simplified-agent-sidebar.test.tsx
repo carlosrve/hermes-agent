@@ -1978,7 +1978,7 @@ describe('Portal sidebar', () => {
 
     expect(titles).toEqual(['Newer chat', 'Older chat'])
     // Each row names its agent beside the age.
-    expect(screen.getByRole('region', { name: 'Recent' }).textContent).toContain('research·')
+    expect(screen.getByRole('region', { name: 'Recent' }).textContent).toContain('Research·')
 
     fireEvent.click(recent.getByText('Newer chat'))
     expect(resume).toHaveBeenCalledWith('newer', expect.objectContaining({ profile: 'research' }))

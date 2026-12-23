@@ -79,16 +79,17 @@ const KEY_TARGETS: Partial<Record<string, (range: PinnedBounds) => number>> = {
 }
 
 interface ResizeHandleProps {
+  height: typeof $portalPinnedSectionHeight
   label: string
   sectionId: string
   sectionRef: { current: HTMLElement | null }
 }
 
-/** The drag strip on Pinned's bottom edge, centred in the gap above Agents. A drag previews on the
+/** The drag strip on a section's bottom edge (Pinned's, and Recent's), centred in the gap above Agents. A drag previews on the
  *  section itself, once per frame, and is saved on release; Escape or a cancelled pointer puts the
  *  edge back. Arrow keys nudge, Home/End go to the ends, Delete or a double-click returns to the
  *  stock cap. */
-function PinnedResizeHandle({ label, sectionId, sectionRef }: ResizeHandleProps) {
+export function SectionResizeHandle({ height, label, sectionId, sectionRef }: ResizeHandleProps) {
   const [bounds, setBounds] = useState<null | PinnedBounds>(null)
   const [dragging, setDragging] = useState(false)
   const endDragRef = useRef<(() => void) | null>(null)
@@ -199,7 +200,7 @@ function PinnedResizeHandle({ label, sectionId, sectionRef }: ResizeHandleProps)
         }
 
         if (commit && latest !== null) {
-          $portalPinnedSectionHeight.set(latest)
+          height.set(latest)
         } else {
           section.style.maxHeight = startCap
         }
@@ -234,7 +235,7 @@ function PinnedResizeHandle({ label, sectionId, sectionRef }: ResizeHandleProps)
       window.addEventListener('blur', onBlur)
       handle.addEventListener('lostpointercapture', onBlur)
     },
-    [measure, sectionRef]
+    [height, measure, sectionRef]
   )
 
   const onKeyDown = useCallback(
@@ -242,7 +243,7 @@ function PinnedResizeHandle({ label, sectionId, sectionRef }: ResizeHandleProps)
       if (event.key === 'Delete' || event.key === 'Backspace') {
         event.preventDefault()
         event.stopPropagation()
-        $portalPinnedSectionHeight.set(null)
+        height.set(null)
         requestAnimationFrame(measure)
 
         return
@@ -257,10 +258,10 @@ function PinnedResizeHandle({ label, sectionId, sectionRef }: ResizeHandleProps)
 
       event.preventDefault()
       event.stopPropagation()
-      $portalPinnedSectionHeight.set(clampTo(range, toTarget(range)))
+      height.set(clampTo(range, toTarget(range)))
       requestAnimationFrame(measure)
     },
-    [measure]
+    [height, measure]
   )
 
   return (
@@ -276,7 +277,7 @@ function PinnedResizeHandle({ label, sectionId, sectionRef }: ResizeHandleProps)
         className="portal-pinned-resize"
         data-testid="portal-pinned-resize"
         onDoubleClick={() => {
-          $portalPinnedSectionHeight.set(null)
+          height.set(null)
           requestAnimationFrame(measure)
         }}
         onFocus={measure}
@@ -362,7 +363,14 @@ export function SimplifiedPinnedSessions(props: ComponentProps<typeof FocusedSes
           <FocusedSessionList {...props} agentDetails={showDetails} showAgent />
         </FadeScroll>
       )}
-      {pinsOpen && <PinnedResizeHandle label={t.sidebar.resizePinned} sectionId={sectionId} sectionRef={sectionRef} />}
+      {pinsOpen && (
+        <SectionResizeHandle
+          height={$portalPinnedSectionHeight}
+          label={t.sidebar.resizePinned}
+          sectionId={sectionId}
+          sectionRef={sectionRef}
+        />
+      )}
     </section>
   )
 }

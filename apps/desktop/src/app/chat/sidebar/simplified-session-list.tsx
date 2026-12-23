@@ -103,6 +103,8 @@ export interface SessionListCap {
   extra?: number
   onShowMore?: () => void
   onShowLess?: () => void
+  /** Fold to the first `limit` rows in list order: older unread chats are not lifted above the fold. */
+  strict?: boolean
   /** Older chats the backend has not sent yet: the agent pages them in once its loaded ones are all
    *  shown, so paging lives inside the expanded agent that owns it (HADESK-268). */
   loadMore?: { loading: boolean; onLoad: () => void }
@@ -157,13 +159,14 @@ function resolveSessionFold(
       row => (row.unread === true || isUnread(row)) && liftsFoldedUnread(row.last_active || row.started_at, now)
     )
   const extra = cap.extra ?? 0
+  const maxSoftKeep = cap.strict ? 0 : MAX_FOLDED_UNREAD_KEEP
   const folded = capAgentChats(ordered, cap.limit + extra, keepCluster, {
-    maxSoftKeep: MAX_FOLDED_UNREAD_KEEP,
+    maxSoftKeep,
     softKeep: softKeepCluster,
     uncounted: isProvisionalCluster
   })
   const baseFolded = capAgentChats(ordered, cap.limit, keepCluster, {
-    maxSoftKeep: MAX_FOLDED_UNREAD_KEEP,
+    maxSoftKeep,
     softKeep: softKeepCluster,
     uncounted: isProvisionalCluster
   })

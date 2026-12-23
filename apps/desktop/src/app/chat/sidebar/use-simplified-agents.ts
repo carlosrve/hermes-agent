@@ -97,7 +97,12 @@ export function sessionAgentKey(row: SessionInfo, owner: string | null): string 
  *  menus and the New chat picker use, once the agents span several machines: the same profile on
  *  two machines otherwise reads the same. Null (the plain profile label) on one machine, or for a
  *  chat whose agent the roster does not list. */
-export function sessionAgentLabeler(agents: readonly SimplifiedAgent[], owner: string | null) {
+export function sessionAgentLabeler(
+  agents: readonly SimplifiedAgent[],
+  owner: string | null,
+  /** Name each row as its agent's card does, even on one machine (a list mixing agents). */
+  { cardName = false }: { cardName?: boolean } = {}
+) {
   const byKey = new Map(agents.map(agent => [agentKey(agent), agent]))
   const machines = new Set(agents.map(agent => agent.gateway)).size
 
@@ -110,6 +115,10 @@ export function sessionAgentLabeler(agents: readonly SimplifiedAgent[], owner: s
 
     if (machines > 1) {
       return qualifiedAgentLabel(agent.label, agent.gateway)
+    }
+
+    if (cardName) {
+      return agent.label
     }
 
     // On one machine, keep the plain profile label except when default is named after its machine.

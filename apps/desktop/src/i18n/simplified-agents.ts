@@ -8,6 +8,7 @@ export interface SimplifiedAgentsCopy {
   agents: string
   /** Section of the selected agent's unpinned chats. */
   recent: string
+  resizeRecent: string
   settings: string
   library: string
   /** The open Chats rail destination toggles the chat sidebar (Figma 1057:8047 / 1057:8049). */
@@ -48,6 +49,7 @@ export const simplifiedAgentsCopy: Record<BundledLocale, SimplifiedAgentsCopy> =
     chats: 'Chats',
     agents: 'Agents',
     recent: 'Recent',
+    resizeRecent: 'Resize Recent',
     settings: 'Agent settings',
     library: 'Library',
     hideChats: 'Hide chats',
@@ -81,6 +83,7 @@ export const simplifiedAgentsCopy: Record<BundledLocale, SimplifiedAgentsCopy> =
     chats: 'Discussions',
     agents: 'Agents',
     recent: 'Récentes',
+    resizeRecent: 'Redimensionner Récentes',
     settings: 'Paramètres de l’agent',
     library: 'Bibliothèque',
     hideChats: 'Masquer les discussions',
@@ -114,6 +117,7 @@ export const simplifiedAgentsCopy: Record<BundledLocale, SimplifiedAgentsCopy> =
     chats: 'Chats',
     agents: 'Agenten',
     recent: 'Zuletzt',
+    resizeRecent: 'Größe von „Zuletzt“ ändern',
     settings: 'Agenteneinstellungen',
     library: 'Bibliothek',
     hideChats: 'Chats ausblenden',
@@ -147,6 +151,7 @@ export const simplifiedAgentsCopy: Record<BundledLocale, SimplifiedAgentsCopy> =
     chats: 'Chats',
     agents: 'Agentes',
     recent: 'Recientes',
+    resizeRecent: 'Cambiar el tamaño de Recientes',
     settings: 'Ajustes del agente',
     library: 'Biblioteca',
     hideChats: 'Ocultar chats',
@@ -180,6 +185,7 @@ export const simplifiedAgentsCopy: Record<BundledLocale, SimplifiedAgentsCopy> =
     chats: 'チャット',
     agents: 'エージェント',
     recent: '最近',
+    resizeRecent: '「最近」のサイズを変更',
     settings: 'エージェント設定',
     library: 'ライブラリ',
     hideChats: 'チャットを隠す',
@@ -212,6 +218,7 @@ export const simplifiedAgentsCopy: Record<BundledLocale, SimplifiedAgentsCopy> =
     chats: '对话',
     agents: '智能体',
     recent: '最近',
+    resizeRecent: '调整“最近”的大小',
     settings: '智能体设置',
     library: '资源库',
     hideChats: '隐藏对话',
@@ -244,6 +251,7 @@ export const simplifiedAgentsCopy: Record<BundledLocale, SimplifiedAgentsCopy> =
     chats: '對話',
     agents: '智慧體',
     recent: '最近',
+    resizeRecent: '調整「最近」的大小',
     settings: '智慧體設定',
     library: '資源庫',
     hideChats: '隱藏對話',
@@ -276,6 +284,7 @@ export const simplifiedAgentsCopy: Record<BundledLocale, SimplifiedAgentsCopy> =
     chats: 'Чаты',
     agents: 'Агенты',
     recent: 'Недавние',
+    resizeRecent: 'Изменить размер «Недавних»',
     settings: 'Настройки агента',
     library: 'Библиотека',
     hideChats: 'Скрыть чаты',
@@ -308,6 +317,7 @@ export const simplifiedAgentsCopy: Record<BundledLocale, SimplifiedAgentsCopy> =
     chats: 'المحادثات',
     agents: 'الوكلاء',
     recent: 'الأخيرة',
+    resizeRecent: 'تغيير حجم «الأخيرة»',
     settings: 'إعدادات الوكيل',
     library: 'المكتبة',
     hideChats: 'إخفاء المحادثات',

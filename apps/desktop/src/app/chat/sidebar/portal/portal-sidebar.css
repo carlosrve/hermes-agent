@@ -410,6 +410,13 @@
   max-height: 45%;
 }
 
+/* Recent scrolls inside its own share, so showing more never squeezes Agents away. */
+.portal-sidebar [data-slot='recent-section'][data-open='true'] {
+  position: relative;
+  flex: 0 1 auto;
+  max-height: 35%;
+}
+
 /* Pinned ↔ Agents sash: an 8px strip centred in the section gap under Pinned. The hairline only
    shows on hover, focus or drag, so the resting sidebar looks unchanged. */
 .portal-sidebar .portal-pinned-resize {
@@ -455,7 +462,9 @@
    floor from here, so where it stops on screen is where it saves. Touch keeps the stock floor,
    which its taller caption needs. */
 @media (hover: hover) and (pointer: fine) {
-  .portal-sidebar [data-slot='pinned-section']:is([data-resized], [data-resizing]) ~ [data-slot='agent-section'] {
+  .portal-sidebar
+    :is([data-slot='pinned-section'], [data-slot='recent-section']):is([data-resized], [data-resizing])
+    ~ [data-slot='agent-section'] {
     min-height: 3rem;
   }
 }
@@ -1230,6 +1239,28 @@ button.portal-section-title:hover {
     [data-slot='group-chat-meta']
   ) {
   opacity: 0;
+}
+
+/* The agent name leaves the layout with it, so the title takes that width. The age keeps its place,
+   wide enough for the row action drawn over it. */
+.portal-session-item[data-actions]:is(
+    :hover,
+    :has(:focus-visible),
+    [data-state='open'],
+    :has(.portal-row-action[data-state='open'])
+  ):not(:has(.portal-session-source-badge:is(:hover, :focus-visible, [data-state='open'])))
+  :is(.portal-session-meta-agent, .portal-session-meta-sep) {
+  display: none;
+}
+
+.portal-session-item[data-actions]:is(
+    :hover,
+    :has(:focus-visible),
+    [data-state='open'],
+    :has(.portal-row-action[data-state='open'])
+  ):not(:has(.portal-session-source-badge:is(:hover, :focus-visible, [data-state='open'])))
+  .portal-session-meta time {
+  min-width: 2.125rem;
 }
 
 @media (hover: none), (pointer: coarse) {

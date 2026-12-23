@@ -90,6 +90,13 @@ export const $portalRecentAllAgents = persistentAtom(
   Codecs.bool
 )
 
+/** Redesign-only Recent height the user dragged to (px), or null for its stock cap. */
+export const $portalRecentSectionHeight = persistentAtom<null | number>(
+  'hermes.desktop.portalSidebar.recentHeight.global.v1',
+  null,
+  Codecs.json(sanitizePinnedHeight)
+)
+
 /** Redesign-only Recent section disclosure. */
 export const $portalRecentSectionOpen = persistentAtom(
   'hermes.desktop.portalSidebar.recentOpen.global.v1',

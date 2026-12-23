@@ -1,12 +1,13 @@
 import { useStore } from '@nanostores/react'
-import { type ComponentProps, useState } from 'react'
+import { type ComponentProps, useId, useRef, useState } from 'react'
 
 import { FadeScroll } from '@/components/ui/fade-scroll'
 import { useI18n } from '@/i18n'
-import { $portalRecentAllAgents, $portalRecentSectionOpen } from '@/store/agent-sidebar-preferences'
+import { $portalRecentAllAgents, $portalRecentSectionHeight, $portalRecentSectionOpen } from '@/store/agent-sidebar-preferences'
 
 import { FocusedSessionList } from './focused-session-list'
 import { PortalSectionHeader } from './portal/portal-section-header'
+import { SectionResizeHandle } from './simplified-pinned-sessions'
 
 /** Shown chats before "Show more". */
 const RECENT_CAP = 5
@@ -25,6 +26,10 @@ export function SimplifiedRecentSessions({
   const open = useStore($portalRecentSectionOpen)
   const allAgents = useStore($portalRecentAllAgents)
   const [showAll, setShowAll] = useState(false)
+  const height = useStore($portalRecentSectionHeight)
+  const sectionRef = useRef<HTMLElement | null>(null)
+  const sectionId = useId()
+  const resized = open && height !== null
 
   if (props.sessions.length === 0) {
     return null
@@ -35,8 +40,12 @@ export function SimplifiedRecentSessions({
       aria-label={t.simplifiedAgents.recent}
       className="portal-section"
       data-open={open}
+      data-resized={resized ? '' : undefined}
       data-session-unpin-drop=""
       data-slot="recent-section"
+      id={sectionId}
+      ref={sectionRef}
+      style={resized ? { maxHeight: height } : undefined}
     >
       <PortalSectionHeader
         label={t.simplifiedAgents.recent}
@@ -48,9 +57,17 @@ export function SimplifiedRecentSessions({
           <FocusedSessionList
             {...props}
             {...(allAgents && { ...acrossAgents, openSurface: 'agent' as const, showAgent: true })}
-            cap={{ limit: RECENT_CAP, showAll, onToggle: () => setShowAll(current => !current) }}
+            cap={{ limit: RECENT_CAP, showAll, strict: true, onToggle: () => setShowAll(current => !current) }}
           />
         </FadeScroll>
+      )}
+      {open && (
+        <SectionResizeHandle
+          height={$portalRecentSectionHeight}
+          label={t.simplifiedAgents.resizeRecent}
+          sectionId={sectionId}
+          sectionRef={sectionRef}
+        />
       )}
     </section>
   )
