@@ -291,15 +291,16 @@ export function SectionResizeHandle({ height, label, sectionId, sectionRef }: Re
 }
 
 interface DetailsToggleProps {
+  details: typeof $portalPinnedShowDetails
   hideLabel: string
   showLabel: string
 }
 
-/** The eye at the end of Pinned's caption: shows or hides each row's agent and machine. It comes
+/** The eye at the end of a section's caption (Pinned's, and Recent's): shows or hides each row's agent and machine. It comes
  *  up on hover or focus while details show, and stays in view while they are hidden, so the
  *  shorter rows always point back to the control that shortened them. */
-function PinnedDetailsToggle({ hideLabel, showLabel }: DetailsToggleProps) {
-  const shown = useStore($portalPinnedShowDetails)
+export function SectionDetailsToggle({ details, hideLabel, showLabel }: DetailsToggleProps) {
+  const shown = useStore(details)
   const label = shown ? hideLabel : showLabel
 
   return (
@@ -308,7 +309,7 @@ function PinnedDetailsToggle({ hideLabel, showLabel }: DetailsToggleProps) {
         aria-label={label}
         className="portal-section-action portal-pinned-details-toggle"
         data-testid="portal-pinned-details-toggle"
-        onClick={() => $portalPinnedShowDetails.set(!shown)}
+        onClick={() => details.set(!shown)}
         size="icon-xs"
         variant="ghost"
       >
@@ -348,7 +349,11 @@ export function SimplifiedPinnedSessions(props: ComponentProps<typeof FocusedSes
         action={
           // The eye governs rows; a collapsed Pinned has none on screen.
           pinsOpen && (
-            <PinnedDetailsToggle hideLabel={t.sidebar.hidePinnedDetails} showLabel={t.sidebar.showPinnedDetails} />
+            <SectionDetailsToggle
+              details={$portalPinnedShowDetails}
+              hideLabel={t.sidebar.hidePinnedDetails}
+              showLabel={t.sidebar.showPinnedDetails}
+            />
           )
         }
         label={t.sidebar.pinned}

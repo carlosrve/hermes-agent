@@ -76,6 +76,13 @@ export const $portalPinnedShowDetails = persistentAtom<boolean>(
   { decode: raw => raw !== 'false', encode: value => (value ? null : 'false') }
 )
 
+/** Redesign-only: whether Recent rows name their agent when it spans all of them. Same encoding as Pinned's. */
+export const $portalRecentShowDetails = persistentAtom<boolean>(
+  'hermes.desktop.portalSidebar.recentDetails.global.v1',
+  true,
+  { decode: raw => raw !== 'false', encode: value => (value ? null : 'false') }
+)
+
 /** Redesign-only: whether the Recent section is offered at all (Settings › Appearance). Off by default. */
 export const $portalRecentSectionEnabled = persistentAtom(
   'hermes.desktop.portalSidebar.recentEnabled.global.v1',

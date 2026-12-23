@@ -651,16 +651,16 @@ button.portal-section-title:hover {
   color: var(--ui-text-primary);
 }
 
-/* Pinned's details eye: out of sight until the caption is hovered or keyboard-focused, and always
+/* Pinned's and Recent's details eye: out of sight until the caption is hovered or keyboard-focused, and always
    in view while it hides the rows' agent and machine. Without a fine hovering pointer (touch) it
    always shows, the same split the agent rows' actions use. */
 @media (hover: hover) and (pointer: fine) {
-  .portal-sidebar [data-slot='pinned-section']:not([data-details-hidden]) .portal-pinned-details-toggle {
+  .portal-sidebar :is([data-slot='pinned-section'], [data-slot='recent-section']):not([data-details-hidden]) .portal-pinned-details-toggle {
     opacity: 0;
   }
 
   .portal-sidebar
-    [data-slot='pinned-section']:not([data-details-hidden])
+    :is([data-slot='pinned-section'], [data-slot='recent-section']):not([data-details-hidden])
     .portal-section-header:is(:hover, :has(:focus-visible))
     .portal-pinned-details-toggle {
     opacity: 1;

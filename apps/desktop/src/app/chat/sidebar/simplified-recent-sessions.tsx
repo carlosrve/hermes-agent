@@ -3,11 +3,11 @@ import { type ComponentProps, useId, useRef, useState } from 'react'
 
 import { FadeScroll } from '@/components/ui/fade-scroll'
 import { useI18n } from '@/i18n'
-import { $portalRecentAllAgents, $portalRecentSectionHeight, $portalRecentSectionOpen } from '@/store/agent-sidebar-preferences'
+import { $portalRecentAllAgents, $portalRecentSectionHeight, $portalRecentSectionOpen, $portalRecentShowDetails } from '@/store/agent-sidebar-preferences'
 
 import { FocusedSessionList } from './focused-session-list'
 import { PortalSectionHeader } from './portal/portal-section-header'
-import { SectionResizeHandle } from './simplified-pinned-sessions'
+import { SectionDetailsToggle, SectionResizeHandle } from './simplified-pinned-sessions'
 
 /** Shown chats before "Show more". */
 const RECENT_CAP = 5
@@ -25,6 +25,7 @@ export function SimplifiedRecentSessions({
   const { t } = useI18n()
   const open = useStore($portalRecentSectionOpen)
   const allAgents = useStore($portalRecentAllAgents)
+  const showDetails = useStore($portalRecentShowDetails)
   const [showAll, setShowAll] = useState(false)
   const height = useStore($portalRecentSectionHeight)
   const sectionRef = useRef<HTMLElement | null>(null)
@@ -39,6 +40,7 @@ export function SimplifiedRecentSessions({
     <section
       aria-label={t.simplifiedAgents.recent}
       className="portal-section"
+      data-details-hidden={showDetails ? undefined : ''}
       data-open={open}
       data-resized={resized ? '' : undefined}
       data-session-unpin-drop=""
@@ -48,6 +50,17 @@ export function SimplifiedRecentSessions({
       style={resized ? { maxHeight: height } : undefined}
     >
       <PortalSectionHeader
+        action={
+          // Only a list spanning agents has a name to hide on its rows.
+          open &&
+          allAgents && (
+            <SectionDetailsToggle
+              details={$portalRecentShowDetails}
+              hideLabel={t.sidebar.hidePinnedDetails}
+              showLabel={t.sidebar.showPinnedDetails}
+            />
+          )
+        }
         label={t.simplifiedAgents.recent}
         onToggle={() => $portalRecentSectionOpen.set(!open)}
         open={open}
@@ -56,7 +69,7 @@ export function SimplifiedRecentSessions({
         <FadeScroll className="portal-section-scroll" maxHeight="none">
           <FocusedSessionList
             {...props}
-            {...(allAgents && { ...acrossAgents, openSurface: 'agent' as const, showAgent: true })}
+            {...(allAgents && { ...acrossAgents, agentDetails: showDetails, openSurface: 'agent' as const, showAgent: true })}
             cap={{ limit: RECENT_CAP, showAll, strict: true, onToggle: () => setShowAll(current => !current) }}
           />
         </FadeScroll>
