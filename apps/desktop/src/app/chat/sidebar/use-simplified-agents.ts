@@ -93,16 +93,10 @@ export function sessionAgentKey(row: SessionInfo, owner: string | null): string 
   return agentSidebarKey({ connectionId: row.connection_id || owner, profile: row.profile || 'default' })
 }
 
-/** A pinned chat's profile label with its agent's machine, the `name · machine` form the agent
- *  menus and the New chat picker use, once the agents span several machines: the same profile on
- *  two machines otherwise reads the same. Null (the plain profile label) on one machine, or for a
- *  chat whose agent the roster does not list. */
-export function sessionAgentLabeler(
-  agents: readonly SimplifiedAgent[],
-  owner: string | null,
-  /** Name each row as its agent's card does, even on one machine (a list mixing agents). */
-  { cardName = false }: { cardName?: boolean } = {}
-) {
+/** A pinned chat's agent label (the name its card shows), with its agent's machine in the
+ *  `name · machine` form once the agents span several machines. Null (the plain profile label) for
+ *  a chat whose agent the roster does not list. */
+export function sessionAgentLabeler(agents: readonly SimplifiedAgent[], owner: string | null) {
   const byKey = new Map(agents.map(agent => [agentKey(agent), agent]))
   const machines = new Set(agents.map(agent => agent.gateway)).size
 
@@ -113,18 +107,7 @@ export function sessionAgentLabeler(
       return null
     }
 
-    if (machines > 1) {
-      return qualifiedAgentLabel(agent.label, agent.gateway)
-    }
-
-    if (cardName) {
-      return agent.label
-    }
-
-    // On one machine, keep the plain profile label except when default is named after its machine.
-    return agent.profile === 'default' && agent.label.trim().toLowerCase() === agent.gateway.trim().toLowerCase()
-      ? agent.label
-      : null
+    return machines > 1 ? qualifiedAgentLabel(agent.label, agent.gateway) : agent.label
   }
 }
 

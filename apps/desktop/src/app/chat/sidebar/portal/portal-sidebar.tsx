@@ -518,10 +518,6 @@ export function PortalSidebar(props: ComponentProps<typeof ChatSidebar>) {
   const recentAllAgents = useStore($portalRecentAllAgents)
   const compactDensity = useStore($portalDensity) === 'compact'
   const pinnedAgentLabel = useMemo(() => sessionAgentLabeler(agents.agents, agents.owner), [agents])
-  const recentAgentLabel = useMemo(
-    () => sessionAgentLabeler(agents.agents, agents.owner, { cardName: true }),
-    [agents]
-  )
   // Session-only stepped expansion (+10 per click) so one lookup never permanently blows up the sidebar.
   const [extraChatsByAgent, setExtraChatsByAgent] = useState<Record<string, number>>({})
   const allProjects = useStore($portalAgentProjects)
@@ -783,7 +779,7 @@ export function PortalSidebar(props: ComponentProps<typeof ChatSidebar>) {
           )}
           <SimplifiedRecentSessions
             {...shared}
-            acrossAgents={{ agentLabel: recentAgentLabel, onResumeSession: resumePinned }}
+            acrossAgents={{ agentLabel: pinnedAgentLabel, onResumeSession: resumePinned }}
             sessions={recent}
           />
           {groups && <PortalGroupChats matches={groups} />}
