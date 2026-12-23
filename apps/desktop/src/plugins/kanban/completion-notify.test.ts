@@ -97,9 +97,7 @@ describe('authoritative baseline', () => {
     const m = await loadModule()
     m.bindCompletionNotify(makeRest(() => 100) as never)
 
-    const fired = await m.onKanbanEventsFrame('smoke', [
-      ev(101, 'blocked', { reason: 'Stuck' })
-    ])
+    const fired = await m.onKanbanEventsFrame('smoke', [ev(101, 'blocked', { reason: 'Stuck' })])
 
     expect(fired).toBe(true)
     expect(hostMock.notify).toHaveBeenCalledTimes(1)
