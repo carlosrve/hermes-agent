@@ -401,3 +401,59 @@ def test_the_release_lookup_names_the_newest_merged_stable_tag_on_any_history(hi
         info = _git_version_info(repo)
 
     assert (info.base_version, info.distance) == expected
+
+
+def test_a_fork_release_tag_names_the_install_and_keeps_the_upstream_base(tmp_path):
+    """``vX.Y.Z+<fork>.<n>`` is a fork's own release: labels show it whole, while
+    version comparisons (``requires_hermes``) keep the upstream ``X.Y.Z``."""
+    def git(*args):
+        subprocess.run(["git", *args], cwd=tmp_path, check=True, capture_output=True)
+
+    def commit(message):
+        git("-c", "user.name=t", "-c", "user.email=t@t", "commit", "--allow-empty", "-m", message)
+
+    git("init", "-q")
+    commit("upstream release")
+    git("tag", "v1.1.2")
+    commit("upstream work")
+    commit("fork patch")
+    git("tag", "v1.1.2+irazu.1")
+
+    released = _git_version_info(tmp_path)
+    assert released.base_version == "1.1.2"
+    assert released.display_version == released.derived_version == "1.1.2+irazu.1"
+
+    commit("local work")
+    ahead = _git_version_info(tmp_path)
+    assert ahead.base_version == "1.1.2"
+    assert ahead.display_version == "1.1.2+irazu.1+1"
+
+    # A newer upstream release on top outranks the older fork release.
+    git("tag", "v1.2.0")
+    newer = _git_version_info(tmp_path)
+    assert (newer.base_version, newer.display_version) == ("1.2.0", "1.2.0")
+
+
+def test_a_shallow_clone_with_only_the_fork_tag_is_identified(tmp_path):
+    def git(*args):
+        subprocess.run(["git", *args], cwd=tmp_path, check=True, capture_output=True)
+
+    git("init", "-q")
+    git("-c", "user.name=t", "-c", "user.email=t@t", "commit", "--allow-empty", "-m", "head")
+    git("tag", "v1.1.2+irazu.1")
+
+    info = _git_version_info(tmp_path)
+
+    assert (info.base_version, info.display_version) == ("1.1.2", "1.1.2+irazu.1")
+
+
+def test_a_stamped_fork_release_keeps_its_name(tmp_path, monkeypatch):
+    stamp = {
+        "commit": "a" * 40, "baseVersion": "1.1.2", "displayVersion": "1.1.2+irazu.1",
+        "distance": 0, "source": "git", "payload": "bootstrap", "updateMechanism": "self",
+    }
+    stamp_file = tmp_path / "install-stamp.json"
+    stamp_file.write_text(json.dumps(stamp), encoding="utf-8")
+    monkeypatch.setattr("hermes_cli.version_info._resolve_stamp_file", lambda: stamp_file)
+
+    assert get_version_info().display_version == "1.1.2+irazu.1"

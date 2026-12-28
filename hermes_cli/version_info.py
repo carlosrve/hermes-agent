@@ -12,6 +12,7 @@ Resolution order:
 from __future__ import annotations
 
 import json
+import re
 import logging
 import subprocess
 import threading
@@ -44,7 +45,14 @@ class VersionInfo:
         """
         if self.base_version == "unknown":
             return self.derived_version
+        if _FORK_DERIVED_RE.fullmatch(self.derived_version):
+            return re.sub(r"\.g[0-9a-f]+(?:\.dirty)?$", "", self.derived_version)
         return _derived_version(self.base_version, self.distance)
+
+
+# A fork's own release, tagged ``vX.Y.Z+<fork>.<n>``: labels show it whole, comparisons use ``X.Y.Z``.
+_FORK_TAG_RE = re.compile(r"v(?P<base>\d+\.\d+\.\d+)\+[a-z]+\.\d+")
+_FORK_DERIVED_RE = re.compile(r"\d+\.\d+\.\d+\+[a-z]+\.\d+(?:\+\d+(?:\.g[0-9a-f]+)?(?:\.dirty)?)?")
 
 
 def _derived_version(
@@ -201,6 +209,17 @@ def _merged_release(repo_dir: Path, tags: str | None, nearest: str | None) -> tu
     return _release_with_distance(repo_dir, merged[0]) if merged else None
 
 
+def _fork_release(repo_dir: Path) -> tuple[str, str, int] | None:
+    """The nearest fork release behind HEAD as (name, upstream base, commits since it)."""
+    described = _parse_describe(_run_git(
+        repo_dir, "describe", "--tags", "--long", "--match", "v[0-9]*+*.[0-9]*", "--exclude", "*+canary.*", "HEAD"))
+    if described is None:
+        return None
+    tag, distance = described
+    match = _FORK_TAG_RE.fullmatch(tag)
+    return (tag[1:], match["base"], distance) if match else None
+
+
 # --- Install stamp reader ---------------------------------------------------
 
 def _resolve_stamp_file() -> Path | None:
@@ -319,15 +338,25 @@ def _git_version_info(repo_dir: Path, *, include_untracked: bool = False) -> Ver
         f_dirty = pool.submit(_dirty_probe)
         f_tags = pool.submit(_run_git, repo_dir, "tag", "--list", "v[0-9]*")
         f_nearest = pool.submit(_run_git, repo_dir, *_NEAREST_RELEASE_DESCRIBE)
+        f_fork = pool.submit(_fork_release, repo_dir)
         release = _merged_release(repo_dir, f_tags.result(), f_nearest.result())
         head_lines = (f_head.result() or "").splitlines()
         branch = f_branch.result()
         dirty = f_dirty.result()
+        fork = f_fork.result()
 
     commit = head_lines[0] if len(head_lines) >= 1 and head_lines[0] else None
     short_commit = head_lines[1] if len(head_lines) >= 2 and head_lines[1] else None
     commit_date_raw = head_lines[2] if len(head_lines) >= 3 else None
     commit_date: int | None = int(commit_date_raw) if commit_date_raw and commit_date_raw.isdigit() else None
+
+    # A newer upstream release on top of the fork's one outranks it.
+    if fork and (release is None or _release_key(fork[1]) >= _release_key(release[0])):
+        name, base_version, distance = fork
+        display_version = _derived_version(name, distance, dirty, short_commit)
+        return VersionInfo(
+            base_version, display_version, distance, commit, branch, "git", dirty, commit_date
+        )
 
     base_version, distance = release or _calver_release_version(repo_dir) or ("unknown", None)
     if base_version == "unknown" and short_commit:
