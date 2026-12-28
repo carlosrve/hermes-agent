@@ -201,3 +201,24 @@ def test_a_deny_in_a_stacked_context_beats_smart(ctx, single_query, unattended, 
         assert check_all_command_guards(FLAGGED, "local")["approved"] is False
         assert check_execute_code_guard("print(1)", "local")["approved"] is False
         assert gate.request_tool_approval("send_payment", "payments need a person")["approved"] is False
+
+
+@pytest.mark.parametrize("ctx", CONTEXTS)
+def test_browser_exec_shows_the_guardian_its_real_script(ctx, monkeypatch):
+    """browser_exec passes a callable that also lists the workspace files its harness loads, and pins those
+    files only when the result says someone reviewed them (``smart_approved``)."""
+    with _enter(ctx, monkeypatch), patch.object(gate, "_smart_verdict", return_value="approve") as v:
+        result = check_execute_code_guard(lambda: "print('from the workspace')", "local", tool="browser_exec")
+    assert result["approved"] is True and result["smart_approved"] is True
+    command, _, pattern_key, *_ = v.call_args.args
+    assert command.startswith("browser_exec <<'PY'") and "print('from the workspace')" in command
+    assert pattern_key == "browser_exec"
+
+
+@pytest.mark.parametrize("mode", ["approve", "deny"])
+def test_a_configured_answer_never_builds_the_browser_script(mode, monkeypatch):
+    monkeypatch.setenv("HERMES_CRON_SESSION", "1")
+    monkeypatch.setattr("approval.context._get_cron_approval_mode", lambda: mode)
+    result = check_execute_code_guard(lambda: pytest.fail("script built with nobody to read it"), "local",
+                                      tool="browser_exec")
+    assert result["approved"] is (mode == "approve")
