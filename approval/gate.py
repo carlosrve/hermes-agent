@@ -2013,10 +2013,12 @@ def check_execute_code_guard(code: str | Callable[[], str], env_type: str, has_h
         )
     for ctx in contexts:
         if ctx.mode() == "smart":
-            smart_result = _unattended_smart(_EXECUTE_CODE_GATE, f"execute_code <<'PY'\n{code}\nPY\n", description,
+            script = code if isinstance(code, str) else code()
+            smart_result = _unattended_smart(gate_spec, f"{tool} <<'PY'\n{script}\nPY\n", description,
                                              pattern_key, [pattern_key])
             if smart_result is None:
-                return _approved()
+                # smart_approved: browser_exec holds its harness to the workspace files the guardian read.
+                return {**_approved(), "smart_approved": True, "description": description}
             return _denied(smart_result["message"], pattern_key=pattern_key, description=description,
                            outcome="blocked", noun="code")
     if contexts:
