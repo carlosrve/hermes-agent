@@ -33,9 +33,9 @@ The approval system supports three modes, configured via `approvals.mode` in `~/
 approvals:
   mode: smart                     # smart | manual | off
   timeout: 300                    # seconds to wait for user response (default: 300)
-  cron_mode: deny                 # deny | approve — what cron jobs do when they hit a dangerous command
-  single_query_mode: deny         # deny | approve — what single-query (-q) sessions do on a dangerous command
-  unattended_mode: deny           # deny | approve — what webhook/API sessions and turns Hermes starts itself do on a dangerous command
+  cron_mode: deny                 # deny | smart | approve — what cron jobs do when they hit a dangerous command
+  single_query_mode: deny         # deny | smart | approve — what single-query (-q) sessions do on a dangerous command
+  unattended_mode: deny           # deny | smart | approve — what webhook/API sessions and turns Hermes starts itself do on a dangerous command
   mcp_reload_confirm: true        # /reload mcp asks before invalidating the MCP tool cache
   destructive_slash_confirm: true # /clear, /new, /reset, /undo prompt before discarding state
 ```
@@ -297,12 +297,27 @@ The following patterns trigger approval prompts (defined in `approval/gate.py`):
 **Container bypass**: When running in `docker`, `modal`, `daytona`, or `vercel_sandbox` backends (or a container plugin backend such as `singularity` or `sprites`), dangerous command checks are **skipped** because the container itself is the security boundary. Destructive commands inside a container can't harm the host. On Docker Desktop and OrbStack a networked container can still reach services on the host's loopback address; set `terminal.docker_network: false` to cut it off.
 :::
 
+### Smart review with nobody present
+
+`cron_mode`, `single_query_mode` and `unattended_mode` also accept `smart`. A flagged command or an
+`execute_code` script then goes to the same reviewer model as `mode: smart`, with your `smart_policy`, and
+the answer is final because nobody can be asked:
+
+- `APPROVE` runs it.
+- `DENY`, `ESCALATE`, an unclear answer or a failed reviewer call blocks it at once. Nothing waits.
+
+The reviewer never sees, and so never approves, what is reserved for a person: plugin rules that ask for
+approval, protected file writes (`~/.ssh/config`, shell startup files), the remote repository writes below, and
+commands too long or complex to scan. The hardline blocklist and your `approvals.deny` rules apply first, as
+always. When contexts stack, any `deny` still blocks. `approvals.mode: off` skips all of this, so set `mode` to
+`smart` or `manual` too.
+
 ### Remote repository writes with nobody present
 
 A turn a person asked for merges, publishes and pushes with no prompt: an attended session, or your own
 `hermes chat -q`. A turn Hermes started by itself (a cron job, a webhook/API or other unattended platform
 session, or a turn a Kanban wake, a background process or a delegation result started), when its
-`cron_mode`/`unattended_mode` is `deny`, refuses these instead:
+`cron_mode`/`unattended_mode` is `deny` or `smart`, refuses these instead:
 
 - `gh pr merge`
 - `gh release create` / `gh release delete`, and `gh release edit` (its own rule key)
@@ -312,7 +327,7 @@ session, or a turn a Kanban wake, a background process or a delegation result st
 A `-q` run counts as yours unless a Hermes turn launched it. A `hermes chat -q` that a Hermes turn
 ran (from its terminal tool, a background process, `execute_code` or a delegate) and every
 [Kanban](./features/kanban.md) worker is that turn's request, not yours: under
-`single_query_mode: deny` it refuses the writes above too, so a woken turn cannot get a merge through
+`single_query_mode: deny` (or `smart`) it refuses the writes above too, so a woken turn cannot get a merge through
 by running `hermes chat -q "merge PR 5"`. The terminal tool stamps each command it runs, and the `-q`
 reads only its own environment, never the processes above it, so a `-q` you type in your own shell
 is always yours. Under a pseudo-terminal such a Hermes-launched `-q` still runs single-query instead

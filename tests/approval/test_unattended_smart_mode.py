@@ -1,4 +1,4 @@
-"""``approvals.single_query_mode`` / ``approvals.cron_mode`` accept ``smart``: the guardian LLM judges a
+"""``approvals.single_query_mode`` / ``cron_mode`` / ``unattended_mode`` accept ``smart``: the guardian LLM judges a
 flagged command (and execute_code) in a context where nobody can answer. APPROVE runs it; DENY and
 ESCALATE block it with a handover note; nothing ever waits for a person."""
 
@@ -6,10 +6,14 @@ from unittest.mock import patch
 
 import pytest
 
-import approval.gate as gate
-from approval.context import _get_cron_approval_mode, _get_single_query_approval_mode
+from approval import gate
+from approval.context import (
+    _get_cron_approval_mode, _get_single_query_approval_mode, _get_unattended_approval_mode)
 from approval.gate import check_all_command_guards, check_execute_code_guard
-from gateway.session_context import reset_session_vars
+from gateway.config import Platform
+from gateway.platforms.event import MessageEvent
+from gateway.session import SessionSource
+from gateway.session_context import reset_session_vars, set_session_vars
 
 FLAGGED = "rm -rf /tmp/stuff"
 
@@ -20,7 +24,7 @@ def _clean(monkeypatch):
     gate.clear_session("default")
     gate._denial_tally.clear()
     reset_session_vars()
-    for name in ("HERMES_GATEWAY_SESSION", "HERMES_YOLO_MODE", "HERMES_SINGLE_QUERY_SESSION", "HERMES_CRON_SESSION"):
+    for name in ("HERMES_GATEWAY_SESSION", "HERMES_EXEC_ASK", "HERMES_SESSION_PLATFORM", "HERMES_YOLO_MODE", "HERMES_SINGLE_QUERY_SESSION", "HERMES_CRON_SESSION"):
         monkeypatch.delenv(name, raising=False)
     monkeypatch.setenv("HERMES_INTERACTIVE", "1")
     yield
@@ -29,10 +33,30 @@ def _clean(monkeypatch):
     reset_session_vars()
 
 
-CONTEXTS = ["single_query", "cron"]
+# Turns Hermes starts by itself in a chat, and a webhook session: all resolve from ``unattended_mode``.
+WAKE_TURNS = ["kanban_wake", "process_notification", "delegation_result"]
+UNATTENDED = ["webhook", *WAKE_TURNS]
+CONTEXTS = ["single_query", "cron", *UNATTENDED]
+
+
+def _enter_unattended(ctx, monkeypatch):
+    """Bind the session as the gateway does: approval surface flags on, which must not turn into a card."""
+    monkeypatch.delenv("HERMES_INTERACTIVE", raising=False)
+    monkeypatch.setenv("HERMES_EXEC_ASK", "1")
+    if ctx == "webhook":
+        set_session_vars(platform="webhook", session_key="default")
+        return
+    monkeypatch.setenv("HERMES_GATEWAY_SESSION", "1")
+    event = MessageEvent(text="wake", source=SessionSource(platform=Platform.TELEGRAM, chat_id="1"), internal=True)
+    event.set_turn_origin(ctx)
+    set_session_vars(platform="telegram", chat_id="1", session_key="default", turn_event=event)
 
 
 def _enter(ctx, monkeypatch):
+    if ctx in UNATTENDED:
+        _enter_unattended(ctx, monkeypatch)
+        return patch("hermes_cli.config.load_config_readonly",
+                     return_value={"approvals": {"unattended_mode": "smart"}})
     if ctx == "single_query":
         monkeypatch.setenv("HERMES_SINGLE_QUERY_SESSION", "1")
         getter = "approval.context._get_single_query_approval_mode"
@@ -43,15 +67,16 @@ def _enter(ctx, monkeypatch):
 
 
 def test_config_parses_smart():
-    cfg = {"approvals": {"single_query_mode": "Smart", "cron_mode": "smart"}}
+    cfg = {"approvals": {"single_query_mode": "Smart", "cron_mode": "smart", "unattended_mode": " SMART "}}
     with patch("hermes_cli.config.load_config_readonly", return_value=cfg):
         assert _get_single_query_approval_mode() == "smart"
         assert _get_cron_approval_mode() == "smart"
+        assert _get_unattended_approval_mode() == "smart"
 
 
-def test_smart_is_not_an_unattended_platform_mode():
-    from approval.context import _get_unattended_approval_mode
-    with patch("hermes_cli.config.load_config_readonly", return_value={"approvals": {"unattended_mode": "smart"}}):
+@pytest.mark.parametrize("value", [None, "", "smrt", "ask", True])
+def test_an_unknown_unattended_mode_still_denies(value):
+    with patch("hermes_cli.config.load_config_readonly", return_value={"approvals": {"unattended_mode": value}}):
         assert _get_unattended_approval_mode() == "deny"
 
 
@@ -126,3 +151,53 @@ def test_human_only_actions_never_reach_the_guardian(ctx, monkeypatch):
         result = gate.request_tool_approval("send_payment", "payments need a person", rule_key="pay")
     assert result["approved"] is False
     v.assert_not_called()
+
+
+@pytest.mark.parametrize("ctx", UNATTENDED)
+@pytest.mark.parametrize("verdict", ["approve", "escalate", "deny"])
+def test_an_unattended_turn_never_waits_for_a_person(ctx, verdict, monkeypatch):
+    monkeypatch.setattr(gate, "_human_decision", lambda *a, **k: pytest.fail("asked a person in an unattended turn"))
+    with _enter(ctx, monkeypatch), patch.object(gate, "_smart_verdict", return_value=verdict):
+        for result in (check_all_command_guards(FLAGGED, "local"), check_execute_code_guard("print(1)", "local")):
+            assert result["approved"] is (verdict == "approve")
+            assert result.get("status") != "pending_approval"
+
+
+@pytest.mark.parametrize("ctx", ["cron", *UNATTENDED])
+@pytest.mark.parametrize("command", ["git push origin main", "gh pr merge 5 --squash",
+                                     "rm -rf /tmp/stuff && git push origin HEAD:main"])
+def test_a_guardian_approval_does_not_open_remote_writes(ctx, command, monkeypatch):
+    with _enter(ctx, monkeypatch), patch.object(gate, "_smart_verdict", return_value="approve"):
+        result = check_all_command_guards(command, "local")
+    assert result["approved"] is False
+    assert "remote repository" in result["message"]
+
+
+@pytest.mark.parametrize("ctx", CONTEXTS)
+def test_hardline_and_operator_deny_floors_never_reach_the_guardian(ctx, monkeypatch):
+    monkeypatch.setattr(gate, "_match_user_deny_rule", lambda command: "never*" if command.startswith("never") else None)
+    with _enter(ctx, monkeypatch), patch.object(gate, "_smart_verdict", return_value="approve") as v:
+        assert check_all_command_guards("rm -rf /", "local")["approved"] is False
+        assert check_all_command_guards("never run this", "local")["approved"] is False
+    v.assert_not_called()
+
+
+@pytest.mark.parametrize("ctx", CONTEXTS)
+def test_a_command_the_scan_could_not_finish_never_reaches_the_guardian(ctx, monkeypatch):
+    monkeypatch.setattr(gate, "hardline_scan_incomplete", lambda command: True)
+    with _enter(ctx, monkeypatch), patch.object(gate, "_smart_verdict", return_value="approve") as v:
+        assert check_all_command_guards(FLAGGED, "local")["approved"] is False
+    v.assert_not_called()
+
+
+@pytest.mark.parametrize("ctx", UNATTENDED)
+@pytest.mark.parametrize("single_query,unattended", [("smart", "deny"), ("deny", "smart")])
+def test_a_deny_in_a_stacked_context_beats_smart(ctx, single_query, unattended, monkeypatch):
+    _enter_unattended(ctx, monkeypatch)
+    monkeypatch.setenv("HERMES_SINGLE_QUERY_SESSION", "1")
+    monkeypatch.setattr("approval.context._get_single_query_approval_mode", lambda: single_query)
+    monkeypatch.setattr("approval.context._get_unattended_approval_mode", lambda: unattended)
+    with patch.object(gate, "_smart_verdict", return_value="approve"):
+        assert check_all_command_guards(FLAGGED, "local")["approved"] is False
+        assert check_execute_code_guard("print(1)", "local")["approved"] is False
+        assert gate.request_tool_approval("send_payment", "payments need a person")["approved"] is False
