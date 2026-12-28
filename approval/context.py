@@ -507,13 +507,13 @@ def approval_timeout_notice_kwargs() -> dict:
     return {"waited": format_approval_window(seconds), "suggested": seconds * 3}
 
 
-def _binary_approval_mode(key: str, *, allow_smart: bool = False) -> str:
-    """Read ``approvals.<key>`` as 'approve' or 'deny' (default deny); with ``allow_smart`` also 'smart'
-    (a flagged action goes to the guardian LLM; only its APPROVE runs it, nobody is ever asked)."""
+def _binary_approval_mode(key: str) -> str:
+    """Read ``approvals.<key>`` as 'approve', 'smart' or 'deny' (default deny). ``smart``: a flagged
+    command goes to the guardian LLM; only its APPROVE runs it, nobody is ever asked."""
     try:
         from hermes_cli.config import load_config_readonly
         mode = str(cfg_get(load_config_readonly(), "approvals", key, default="deny")).lower().strip()
-        if allow_smart and mode == "smart":
+        if mode == "smart":
             return "smart"
         return "approve" if mode in {"approve", "off", "allow", "yes"} else "deny"
     except Exception:
@@ -522,18 +522,18 @@ def _binary_approval_mode(key: str, *, allow_smart: bool = False) -> str:
 
 def _get_cron_approval_mode() -> str:
     """Read the cron approval mode from config. Returns 'deny', 'approve' or 'smart'."""
-    return _binary_approval_mode("cron_mode", allow_smart=True)
+    return _binary_approval_mode("cron_mode")
 
 
 def _get_single_query_approval_mode() -> str:
     """Read the single-query (-q) approval mode from config. Returns 'deny', 'approve' or 'smart'."""
-    return _binary_approval_mode("single_query_mode", allow_smart=True)
+    return _binary_approval_mode("single_query_mode")
 
 
 def _get_unattended_approval_mode() -> str:
-    """Approval mode for webhook / msgraph_webhook / api_server sessions; default
-    deny — an unattended session never silently runs a flagged action unless the
-    operator explicitly trusts it."""
+    """Approval mode for webhook / msgraph_webhook / api_server sessions and turns Hermes
+    starts itself: 'deny', 'approve' or 'smart'. Default deny — an unattended session never
+    silently runs a flagged action unless the operator explicitly trusts it."""
     return _binary_approval_mode("unattended_mode")
 
 
