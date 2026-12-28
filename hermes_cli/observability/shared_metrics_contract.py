@@ -1819,7 +1819,7 @@ _APPROVAL_CHOICES = {
     **dict.fromkeys(
         ("always", "approve", "approved", "once", "session", "smart_approve"), "approved"
     ),
-    **dict.fromkeys(("deny", "denied", "smart_deny"), "denied"),
+    **dict.fromkeys(("deny", "denied", "smart_deny", "unattended_refused"), "denied"),
     **dict.fromkeys(("timed_out", "timeout"), "timed_out"),
     "cancelled": "cancelled",  # prompt withdrawn / undeliverable / unanswered — not a user decision
 }

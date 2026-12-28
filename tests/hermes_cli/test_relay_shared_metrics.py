@@ -699,6 +699,7 @@ def test_tool_outcome_is_bounded(status, expected):
     [
         ("smart_approve", "approved"),
         ("smart_deny", "denied"),
+        ("unattended_refused", "denied"),
         ("timeout", "timed_out"),
         ("cancelled", "cancelled"),
         (None, "unknown"),

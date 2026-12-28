@@ -1132,14 +1132,14 @@ def _log_unattended_refusal(command: str, description: str, pattern_key: str, pa
                             session_key: str, reason: str) -> None:
     """Tell the observer hooks (the approval log) that an unattended run was refused, and why. Never raises."""
     try:
-        from agent.redact import redact_sensitive_text
+        from agent.redact import redact_sensitive_text  # health: allow PLC0415 -- lazy like _smart_verdict: the gate stays light
         approval_context._fire_approval_hook(
             "post_approval_response",
             command=redact_sensitive_text(command, force=True),
             description=redact_sensitive_text(reason, force=True),
             pattern_key=pattern_key, pattern_keys=list(pattern_keys), session_key=session_key,
             surface="unattended", choice="unattended_refused", decided_by="policy")
-    except Exception as exc:
+    except Exception as exc:  # health: allow BLE001 -- observability must never change or break a refusal
         logger.debug("Unattended refusal hook failed: %s", exc)
 
 
