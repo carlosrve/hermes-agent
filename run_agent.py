@@ -989,8 +989,15 @@ class AIAgent(
             return
         try:
             sync_kwargs = {"session_id": self.session_id or "", **({"messages": messages} if messages is not None else {})}
-            # Stashed by build_turn_context() for this turn, None on a human turn.
+            # Stashed by build_turn_context() for this turn.
             turn_author = getattr(self, "_turn_author", None)
+            if not (turn_author or {}).get("is_bot"):
+                # A notice Hermes injected has the user role, and the gateway names the chat owner as its
+                # author. The staged row says who produced it: API turns are typed as notices too, but declare
+                # the caller's words. Only the provider sees this author; bot-chain limits read _turn_author.
+                from session_rules.user_provenance import row_provenance_tag
+                if row_provenance_tag(getattr(self, "_current_turn_staged", None) or {}) == "notice":
+                    turn_author = {"id": "hermes:notice", "name": "Hermes notice", "is_bot": True}
             if turn_author is not None:
                 sync_kwargs["turn_author"] = turn_author
             self._memory_manager.sync_all(user_text, response_text, **sync_kwargs)

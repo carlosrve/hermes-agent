@@ -19,6 +19,10 @@ via ``__new__`` so the full ``run_conversation`` machinery isn't needed
 """
 from unittest.mock import MagicMock
 
+import pytest
+
+from session_rules.display_kinds import PRESENTATION_KEY, USER_PRESENTATION
+
 
 def _bare_agent():
     """Build an ``AIAgent`` with only the attributes
@@ -65,3 +69,41 @@ class TestSyncExternalMemoryForTurn:
         kwargs = agent._memory_manager.sync_all.call_args.kwargs
         assert kwargs["turn_author"] == {"id": "bot:alpha", "name": "Alpha", "is_bot": True}
         assert kwargs["session_id"] == "test_session_001"
+
+
+_OWNER = {"id": "uid:1000", "name": "Carlos", "is_bot": False}
+
+
+class TestInjectedNoticeAuthor:
+    """The gateway names the chat owner on every turn, so a provider stores an injected notice as the human's words."""
+
+    @staticmethod
+    def _sync(author, **row):
+        agent = _bare_agent()
+        agent._turn_author = author
+        agent._current_turn_staged = {"role": "user", "content": "text", **row}
+        agent._sync_external_memory_for_turn(
+            original_user_message="Background process finished", final_response="Tests passed.", interrupted=False,
+        )
+        assert agent._turn_author is author  # the bot-to-bot chain reads it and must not count a notice
+        call = agent._memory_manager.sync_all.call_args
+        assert call.args == ("Background process finished", "Tests passed.")
+        return call.kwargs.get("turn_author")
+
+    @pytest.mark.parametrize("author", [None, _OWNER])
+    @pytest.mark.parametrize("kind", ["internal_notification", "process_complete", "async_delegation_complete"])
+    def test_notice_is_synced_as_hermes(self, kind, author):
+        assert self._sync(author, display_kind=kind) == {"id": "hermes:notice", "name": "Hermes notice", "is_bot": True}
+
+    @pytest.mark.parametrize("author", [None, _OWNER])
+    @pytest.mark.parametrize("kind", [None, "steer", "model_switch"])
+    def test_human_turn_keeps_its_author(self, kind, author):
+        assert self._sync(author, display_kind=kind) == author
+
+    def test_api_prompt_typed_as_notice_stays_human(self):
+        row = {"display_kind": "internal_notification", "display_metadata": {PRESENTATION_KEY: USER_PRESENTATION}}
+        assert self._sync(_OWNER, **row) == _OWNER
+
+    def test_bot_author_wins_over_the_notice(self):
+        bot = {"id": "bot:alpha", "name": "Alpha", "is_bot": True}
+        assert self._sync(bot, display_kind="internal_notification") == bot
