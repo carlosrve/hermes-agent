@@ -1,5 +1,7 @@
 """#153484: a dash-prefixed credential word in source or prose is not a CLI flag."""
 
+import time
+
 import pytest
 
 from agent.redact import (
@@ -119,3 +121,11 @@ def test_mysql_and_sshpass_cli_p_flag_passwords_are_masked(text, secret):
 def test_unrelated_or_interactive_p_flags_are_not_masked(text):
     assert redact_sensitive_text(text, force=True) == text
     assert redact_for_egress(text) == text
+
+
+@pytest.mark.parametrize("client", ["mysql", "sshpass"])
+def test_long_line_naming_the_client_stays_linear(client):
+    line = (client + " " + "x" * 120 + " ") * 3000
+    start = time.perf_counter()
+    assert redact_sensitive_text(line, force=True) == line
+    assert time.perf_counter() - start < 5

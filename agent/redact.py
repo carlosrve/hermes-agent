@@ -269,11 +269,13 @@ _CLI_LOGIN_P_RE = re.compile(
     rf"(?P<value>{_QUOTED_FLAG_VALUE})"
 )
 _CLI_MYSQL_CLIENTS = r"(?:mysql|mariadb|mysqldump|mariadb-dump|mysqladmin|mysqlcheck|mysqlimport)"
+# The stretch between the client and ``-p`` is capped: unbounded, a long line naming the client
+# thousands of times rescans to its end from each one.
 _CLI_MYSQL_P_RE = re.compile(
-    rf"(?P<flag>\b{_CLI_MYSQL_CLIENTS}\b(?:[^\n;|&]|\\\r?\n)*?\s-p)(?=\S)(?P<value>{_QUOTED_FLAG_VALUE})"
+    rf"(?P<flag>\b{_CLI_MYSQL_CLIENTS}\b(?:[^\n;|&]|\\\r?\n){{0,512}}?\s-p)(?=\S)(?P<value>{_QUOTED_FLAG_VALUE})"
 )
 _CLI_SSHPASS_P_RE = re.compile(
-    r"(?P<flag>\bsshpass\b(?:[^\n;|&]|\\\r?\n)*?\s-p\s*)"
+    r"(?P<flag>\bsshpass\b(?:[^\n;|&]|\\\r?\n){0,512}?\s-p\s*)"
     rf"(?P<value>{_QUOTED_FLAG_VALUE})"
 )
 # The same flags as quoted argument-list items (``['cmd','-token','x']``, ``["docker", "login", "-p", "x"]``),
